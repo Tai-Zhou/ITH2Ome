@@ -434,7 +434,7 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 	if (commentLoading || commentDone)
 		return;
 	commentLoading = true;
-	getJSON(`https://cmt.ithome.com/apiv2/comment/getnewscomment?sn=${commentSn(commentNewsId)}${commentOrder ? '&latest=1' : ''}${commentCid ? '&cid=' + commentCid : ''}`).then(resComment => {
+	getJSON(`https://cmt.ithome.com/apiv2/comment/getnewscomment?sn=${commentSn(commentNewsId)}&appver=933${commentOrder ? '&latest=1' : ''}${commentCid ? '&cid=' + commentCid : ''}`).then(resComment => {
 		if (session != contentSession) // 已切换到其它内容，丢弃本次结果
 			return;
 		commentLoading = false;
