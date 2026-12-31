@@ -599,6 +599,7 @@ interface SearchItem extends Ith2omeItem { // 搜索父节点，携带该次搜�
 	keyword: string; // 关键词
 	maxNewsId: number; // 翻页游标：已显示的最后一篇 newsid
 	idSet: Set<string>; // 该次搜索已显示的内容键集合
+	isLoading?: boolean;
 }
 
 class SearchProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 搜索
@@ -637,14 +638,29 @@ class SearchProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 搜索
 			this.update.fire();
 		});
 	}
-	loadMore(node: SearchItem) { // 加载该次搜索的更多结果
-		node.children!.pop(); // 移除“加载更多数据”
-		getJSON(searchUrl(node.keyword, node.maxNewsId)).then(res => {
-			let newsList = res.body.Success == 1 && Array.isArray(res.body.Result) ? res.body.Result : [];
-			if (this.appendNews(node, newsList) > 0 && newsList.length == SEARCH_PAGE_SIZE) // 仍有新内容且是整页
-				node.children!.push(this.loadMoreItem(node));
-			this.update.fire();
-		});
+	async loadMore(node: SearchItem, maxNewsId: number) { // 加载该次搜索的更多结果
+		const children = node.children;
+		if (node.isLoading || node.maxNewsId !== maxNewsId || !this.list.includes(node) || children?.at(-1)?.command?.command != 'ith2ome.searchMore')
+			return; // 忽略重复点击和旧的翻页命令
+		node.isLoading = true;
+		const res = await getJSON(searchUrl(node.keyword, maxNewsId)).catch(() => undefined);
+		node.isLoading = false;
+		if (!this.list.includes(node))
+			return; // 搜索已删除
+		const body = res?.body;
+		if (body?.Result == 'needLogin') {
+			vscode.window.showErrorMessage('搜索登录失败，请检查 Cookie！');
+			return;
+		}
+		let newsList = body?.Success == 1 ? body.Result : undefined;
+		if (body?.Success == 0 && body.Result === undefined) // 搜索无结果时只返回 Success: 0
+			newsList = [];
+		if (!res?.ok || !Array.isArray(newsList) || newsList.some(news => news?.newsid == null || typeof news.title != 'string'))
+			return; // 请求失败时保留翻页入口，允许重试
+		children.pop();
+		if (this.appendNews(node, newsList) > 0 && newsList.length == SEARCH_PAGE_SIZE) // 仍有新内容且是整页
+			children.push(this.loadMoreItem(node));
+		this.update.fire();
 	}
 	delete(node: Ith2omeItem) { // 删除单次搜索
 		this.list = this.list.filter(item => item != node);
@@ -676,7 +692,7 @@ class SearchProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 搜索
 		return {
 			label: '加载更多数据',
 			iconPath: new vscode.ThemeIcon('eye'),
-			command: { title: '加载更多数据', command: 'ith2ome.searchMore', arguments: [node] }
+			command: { title: '加载更多数据', command: 'ith2ome.searchMore', arguments: [node, node.maxNewsId] }
 		};
 	}
 	getChildren(element?: Ith2omeItem): vscode.TreeItem[] { // 获取项目列表
@@ -1465,9 +1481,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				return;
 			search.search(keyword.trim());
 		}),
-		vscode.commands.registerCommand('ith2ome.searchMore', (node: Ith2omeItem) => { // 加载该次搜索的更多结果，仅供树内使用
-			search.loadMore(<SearchItem>node);
-		}),
+		vscode.commands.registerCommand('ith2ome.searchMore', (node: SearchItem, maxNewsId: number) => search.loadMore(node, maxNewsId)),
 		vscode.commands.registerCommand('ith2ome.searchDelete', (node: Ith2omeItem) => { // 删除单次搜索
 			search.delete(node);
 		}),
