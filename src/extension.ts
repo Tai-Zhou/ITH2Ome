@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import CryptoJS from 'crypto-js';
+import { articleHtml, commentHtml, escapeHtml, httpsUrl } from './html';
 
 interface UserInfoJSON {
 	id: number, // ID
@@ -149,16 +150,16 @@ async function refreshConfig() { // 刷新设置，仅在手动刷新时运行
 	userHash = await extensionContext.secrets.get('account') ?? '';
 	previewImageWidth = <number>config.get('previewImageWidth');
 	titleLength = Math.max(<number>config.get('titleLength'), 0);
-	imageWidth = <number>config.get('imageWidth');
-	imageScale = <number>config.get('imageScale');
+	imageWidth = Number(config.get('imageWidth'));
+	imageScale = Number(config.get('imageScale'));
 	imageScaleMethod = <number>config.get('imageScaleMethod');
 	imageScaleMethodWord = imageScaleMethod == 1 ? 'active' : 'hover';
-	videoWidth = <number>config.get('videoWidth');
+	videoWidth = Number(config.get('videoWidth'));
 	showRelated = <boolean>config.get('showRelated');
 	showComment = <boolean>config.get('showComment');
 	showAvatar = <boolean>config.get('showAvatar');
-	commentImageWidth = <number>config.get('commentImageWidth');
-	commentImageScale = <number>config.get('commentImageScale');
+	commentImageWidth = Number(config.get('commentImageWidth'));
+	commentImageScale = Number(config.get('commentImageScale'));
 	commentOrder = <boolean>config.get('commentOrder');
 	commentOrderWord = commentOrder ? '早' : '新';
 	blurNegativeComment = <boolean>config.get('blurNegativeComment');
@@ -283,21 +284,6 @@ function titleFormat(title: string): string { // Tab 标题格式化
 	return title.length > titleLength ? title.substring(0, titleLength) + '…' : title;
 }
 
-function linkFormat(text: string): string { // 之家文章链接格式化
-	let linkList = text.match(RegExp('<a[^>]*href=["\']https://www\\.ithome\\.com[^"\']*["\'][^>]*>[\\s\\S]*?</a>', 'g')) ?? []; // 匹配之家文章链接
-	for (let link of linkList) {
-		let title = link.match(RegExp('(?<=>).*?(?=<)'))![0];
-		let href = link.match(RegExp('href=["\']([^"\']*)["\']'))![1];
-		let slug = specialTopicSlug(href);
-		let article = slug ? null : href.match(RegExp('ithome\\.com/(\\d+)/(\\d+)/(\\d+)\\.htm'));
-		if (slug || !article) // 专题链接与其它非文章链接不改写，保持原链接由浏览器打开
-			continue;
-		let id = String(Number(article.slice(1).join('')));
-		text = text.replace(link, `<a href="" onclick="ITH2OmeOpen('${title}','${id}');">${title}</a>`);
-	}
-	return text;
-}
-
 function topicNewsList(html: string): any[] { // 解析专题页里的子文章，页面顺序即最新在前，最多 50 篇
 	let list = html.match(RegExp('<ol class="newslist[\\s\\S]*?</ol>'));
 	if (!list)
@@ -324,44 +310,47 @@ function topicNewsList(html: string): any[] { // 解析专题页里的子文章�
 }
 
 function numberFormat(num: number): string { // 中文数字显示格式化
+	num = Number(num);
 	return num >= 10000 ? (num / 10000).toFixed(1).toString() + '万' : num.toString();
 }
 
 function commentUserNickNameFormat(userInfo: UserInfoJSON) {
-	if (userInfo.m == 9)
-		return `<span style="color:#3264b4">${userInfo.userNick}</span>`;
-	else if (userInfo.m == 1)
-		return `<span style="color:#3264b4">${userInfo.userNick}</span>`;
-	return userInfo.userNick;
+	const name = escapeHtml(userInfo.userNick);
+	return userInfo.m == 9 || userInfo.m == 1 ? `<span style="color:#3264b4">${name}</span>` : name;
 }
 
 function commentDeviceTailFormat(deviceTail: DeviceTailJSON) {
 	if (!deviceTail)
 		return '';
-	let content = `｜<span style="color:${deviceTail.darkColor}">${deviceTail.name}</span>`;
-	if (deviceTail.extraTails)
-		for (let extraDevice of deviceTail.extraTails)
-			content += `｜<span style="color:${extraDevice.darkColor}">${extraDevice.name}</span>`;
-	return content;
+	return [deviceTail, ...(deviceTail.extraTails ?? [])].map(device => {
+		const color = /^#[\da-f]{6}$/i.test(device.darkColor) ? device.darkColor : 'inherit';
+		return `｜<span style="color:${color}">${escapeHtml(device.name)}</span>`;
+	}).join('');
 }
 
 function commentReplyFormat(comment: CommentJSON) { // 生成回复
-	return `回复 ${comment.replyFloorStr} <strong>${comment.replyUserInfo.userNick}</strong>：`
+	return `回复 ${escapeHtml(comment.replyFloorStr)} <strong>${escapeHtml(comment.replyUserInfo.userNick)}</strong>：`;
 }
 
 function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论图片
-	if (!pictures)
+	if (!pictures?.length)
 		return '';
 	let content = '<div style="text-align:center">';
-	for (let picture of pictures)
-		if (commentImageWidth > 0)
-			content += `<img class="comment" src="${picture.src}"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-comment-zoom\')"/>' : '/>')
+	for (const picture of pictures) {
+		const src = httpsUrl(picture.src);
+		if (commentImageWidth > 0 && src)
+			content += `<img class="comment" src="${escapeHtml(src)}"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-comment-zoom\')"/>' : '/>');
 		else
-			content += '#图片已屏蔽#'
-	return content + '</div>'
+			content += '#图片已屏蔽#';
+	}
+	return content + '</div>';
 }
 
+
 function commentVoteFormat(commentId: number, support: number, against: number, voteStatus: number) { // 生成评论投票
+	commentId = Number(commentId);
+	support = Number(support);
+	against = Number(against);
 	let supportId = 1, againstId = 2;
 	let supportClass = "", againstClass = "";
 	if (voteStatus == 1) { // 已支持
@@ -377,12 +366,16 @@ function commentVoteFormat(commentId: number, support: number, against: number, 
 }
 
 function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 生成评论
-	let content = ""
-	for (let element of comment.elements)
-		content += element.content;
-	content = content.replaceAll("\n", "<br>");
-	for (const [i, emoji] of ITHOME_EMOJI.entries())
-		content = content.replace(RegExp('\\[' + emoji + '\\]', 'g'), '<img style="width:1.3em;vertical-align:text-bottom" src=\'' + panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'ithomEmoji', i + '.svg'))) + '\'>');
+	const fallback = escapeHtml(panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png'))));
+	const avatar = escapeHtml(httpsUrl(comment.userInfo.userAvatar)) || fallback;
+	const content = commentHtml(comment.elements.map(element => element.content).join(''), text =>
+		text.replaceAll('\n', '<br>').replace(/\[([^[\]\n]+)\]/g, (token, name) => {
+			const i = ITHOME_EMOJI.indexOf(name);
+			if (i < 0)
+				return token;
+			const src = panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'ithomEmoji', i + '.svg')));
+			return `<img style="width:1.3em;vertical-align:text-bottom" src="${escapeHtml(src)}">`;
+		}));
 	let commentClass = ""; // 多反对评论：只模糊正文
 	let commentItemClass = ""; // 黑名单用户：整条评论模糊（包裹头像与信息块）
 	if (commentBlockUsers.includes(String(comment.userInfo.id)))
@@ -390,7 +383,7 @@ function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 
 	else if (blurNegativeComment && comment.support < comment.against)
 		commentClass = "blur";
 	const replyCount = idPrefix == 'hot-' ? '' : `<span style="margin-right:3em">回复(${comment.children?.length ?? 0})</span>`;
-	return '<li style="margin:1em 0em">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${comment.userInfo.userAvatar}" onerror="this.src='${panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png')))}';this.onerror=null">` : '') + `<div style="margin-left:${showAvatar ? 5 : 0}em"><strong title="软媒通行证数字ID：${comment.userInfo.id}" style="font-size:1.2em">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${comment.userInfo.level}｜${comment.city}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + comment.aiHint : ''}</sup><div style="float:right">${comment.floorStr} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + comment.referText + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${linkFormat(content)}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${comment.id}">${commentVoteFormat(comment.id, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
+	return '<li style="margin:1em 0em">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" onerror="this.src='${fallback}';this.onerror=null">` : '') + `<div style="margin-left:${showAvatar ? 5 : 0}em"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" style="font-size:1.2em">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div style="float:right">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${Number(comment.id)}">${commentVoteFormat(comment.id, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
 }
 
 function commentListFormat(commentList: CommentJSON[], idPrefix: string): string { // 生成一组评论（不含外层列表）
@@ -460,7 +453,7 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 		let hotComments: CommentJSON[] = content.hotComments ?? [];
 		let comments: CommentJSON[] = content.comments ?? [];
 		if (initial)
-			panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, topComments.length + hotComments.length + comments.length > 0
+			panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, () => topComments.length + hotComments.length + comments.length > 0
 				? commentFormat(topComments, '置顶评论') + commentFormat(hotComments, '热门评论') + commentFormat(comments, '最' + commentOrderWord + '评论', true)
 				: '<hr><h2>暂无评论</h2>');
 		else if (comments.length == 0) { // 翻页取不到新评论即到底
@@ -475,6 +468,10 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 }
 
 function gradeFormat(articleId: number, voteGrade: number, grade: number, support: number, against: number): string { // 生成文章得分和投票按钮
+	articleId = Number(articleId);
+	grade = Number(grade);
+	support = Number(support);
+	against = Number(against);
 	if (voteGrade == 2) // 有价值
 		return `<p id="grade">文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="voted support" onclick="voteArticleWebview(${articleId},-1,${support - 1},${against})">有价值(${support})</a><a class="against" onclick="voteArticleWebview(-1,0,${support - 1},${against})">无价值(${against})</a>`;
 	if (voteGrade == 0) // 无价值
@@ -1250,6 +1247,8 @@ export async function activate(context: vscode.ExtensionContext) {
 		}),
 		vscode.commands.registerCommand('ith2ome.accountRefresh', () => account.refresh()), // 刷新“通行证”
 		vscode.commands.registerCommand('ith2ome.showContent', (title: string, id: string) => { // 显示新闻内容
+			if (typeof title != 'string' || !/^\d+$/.test(String(id)) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
+				return;
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
 			failedArticle = undefined;
 			if (panel) { // 若标签页已存在
@@ -1311,35 +1310,27 @@ export async function activate(context: vscode.ExtensionContext) {
 					return;
 				}
 				panel!.title = titleFormat(article.title);
-				let content = article.content.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ''); // 跳过网页脚本，保留缓存中的原始 HTML
-				let iframeList = content.match(RegExp('<iframe[^>]*>[\\s\\S]*?</iframe>', 'g')) ?? []; // 匹配所有 iframe
-				for (let iframe of iframeList) {
-					let BVID = iframe.match(RegExp('(?<=bvid=)[0-9a-z]+', 'i'));
-					if (BVID) {
-						content = content.replace(iframe, '<div id="' + BVID + '" align="center"><h4><a href="https://www.bilibili.com/video/' + BVID + '">哔哩哔哩视频：信息加载中</a></h4></div>');
-						getJSON('https://api.bilibili.com/x/web-interface/view?bvid=' + BVID).then(resBiliVideo => { // 加载B站视频信息
-							if (session != contentSession) // 已切换到其它内容
-								return;
-							let biliVideoData = resBiliVideo.body.data;
-							panel!.webview.html = panel!.webview.html.replace(RegExp(`<div id="${BVID}.*?</div>`), '<div align="center" style="border:solid#FB7299"><h4><a href="https://www.bilibili.com/video/' + BVID + `">哔哩哔哩视频：${biliVideoData.title}</a></h4>` + (imageWidth > 0 ? `<img src="${biliVideoData.pic}" alt="哔哩哔哩视频封面"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-zoom\')"/>' : '/>') : '') + `<table style="border-spacing:1.5em 0.5em"><tr><th>观看</th><th>弹幕</th><th>评论</th><th>点赞</th><th>投币</th><th>收藏</th><th>转发</th><th>发布时间</th></tr><tr><td>${numberFormat(biliVideoData.stat.view)}</td><td>${numberFormat(biliVideoData.stat.danmaku)}</td><td>${numberFormat(biliVideoData.stat.reply)}</td><td>${numberFormat(biliVideoData.stat.like)}</td><td>${numberFormat(biliVideoData.stat.coin)}</td><td>${numberFormat(biliVideoData.stat.favorite)}</td><td>${numberFormat(biliVideoData.stat.share)}</td><td>${new Date(biliVideoData.pubdate * 1000).toLocaleString('zh-CN')}</td></tr></table><table style="text-align:center;border-spacing:2em 0em;padding-bottom:1em"><tr>` + (imageWidth > 0 ? `<td style="min-width:6em"><img class="video-avatar" src="${biliVideoData.owner.face}"><br>` : '<td>') + `<strong><a href="https://space.bilibili.com/${biliVideoData.owner.mid}">${biliVideoData.owner.name}</a></strong></td><td><p style="white-space:pre-wrap;text-align:left">${biliVideoData.desc}</p></td></tr></table></div>`);
-						});
-					} else { // 秒拍视频
-						let miaopaiHref = iframe.match(RegExp('(?<=src=")https://v\\.miaopai\\.com[^"]*'))?.[0];
-						let miaopaiScid = miaopaiHref ? miaopaiHref.match(RegExp('(?<=scid=).*'))?.[0] : undefined;
-						if (miaopaiHref && miaopaiScid)
-							content = content.replace(iframe, `<div align="center" style="border:solid#FCEA4F"><h4><a href="${miaopaiHref}">秒拍视频</a></h4>` + (videoWidth > 0 ? `<video controls="controls" style="max-width:100%;width:${videoWidth}px" poster="http://imgaliyuncdn.miaopai.com/stream/${miaopaiScid}_m.jpg" src="https://gslb.miaopai.com/stream/${miaopaiScid}.mp4"></video>` : '#视频已屏蔽#') + '</div>'); // 替换秒拍视频信息
-					}
+				const { html: content, videos } = articleHtml(article.content, imageWidth > 0, videoWidth > 0, hideAdTips);
+				for (const [bvid, placeholder] of videos) {
+					getJSON('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid).catch(() => undefined).then(res => {
+						if (session != contentSession)
+							return;
+						const data = res?.body?.data;
+						if (!data?.owner || !data.stat)
+							return;
+						const picture = escapeHtml(httpsUrl(data.pic));
+						const face = escapeHtml(httpsUrl(data.owner.face));
+						const stat = data.stat;
+						const card = `<div class="bili"><h4><a href="https://www.bilibili.com/video/${bvid}">哔哩哔哩视频：${escapeHtml(data.title)}</a></h4>`
+							+ (imageWidth > 0 && picture ? `<img src="${picture}" alt="哔哩哔哩视频封面">` : '')
+							+ `<table style="border-spacing:1.5em 0.5em"><tr><th>观看</th><th>弹幕</th><th>评论</th><th>点赞</th><th>收藏</th><th>投币</th><th>转发</th><th>发布时间</th></tr>`
+							+ `<tr><td>${numberFormat(stat.view)}</td><td>${numberFormat(stat.danmaku)}</td><td>${numberFormat(stat.reply)}</td><td>${numberFormat(stat.like)}</td><td>${numberFormat(stat.favorite)}</td><td>${numberFormat(stat.coin)}</td><td>${numberFormat(stat.share)}</td><td>${new Date(data.pubdate * 1000).toLocaleString('zh-CN')}</td></tr></table>`
+							+ '<table style="text-align:center;border-spacing:2em 0em;padding-bottom:1em"><tr><td>'
+							+ (imageWidth > 0 && face ? `<img class="video-avatar" src="${face}"><br>` : '')
+							+ `<strong><a href="https://space.bilibili.com/${Number(data.owner.mid)}">${escapeHtml(data.owner.name)}</a></strong></td><td><p style="white-space:pre-wrap;text-align:left">${escapeHtml(data.desc)}</p></td></tr></table></div>`;
+						panel!.webview.html = panel!.webview.html.replaceAll(placeholder, () => card);
+					});
 				}
-				let weiboVideoList = content.match(RegExp('<a[^>]*class="ithome_super_player"[^>]*>[\\s\\S]*?</a>', 'g')) ?? []; // 匹配微博视频
-				for (let weiboVideo of weiboVideoList) {
-					let weiboHref = weiboVideo.match(RegExp('(?<=href=").*?(?=")'))?.[0];
-					let weiboPic = weiboVideo.match(RegExp('(?<=<img src=").*?(?=")'))?.[0];
-					if (weiboHref)
-						content = content.replace(weiboVideo, '<div align="center" style="border:solid#D13A34"><h4><a href="' + weiboHref + '">微博视频</a></h4>' + (weiboPic && imageWidth > 0 ? `<img src="${weiboPic}" alt="微博视频封面"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-zoom\')"/>' : '/>') : '') + '</div>');
-				}
-				content = linkFormat(content); // 匹配之家文章链接
-				if (hideAdTips)
-					content = content.replace(/<p class="ad-tips"[^>]*>[\s\S]*?<\/p>/g, '');
 				const isGrayscale = ((article.flag ?? 0) & NEWS_FLAG_GRAYSCALE) !== 0;
 				const byline = [
 					article.sourceName && `新闻源：${article.sourceName}${article.author ? `（${article.author}）` : ''}`,
@@ -1349,6 +1340,8 @@ export async function activate(context: vscode.ExtensionContext) {
 				panel!.webview.html = '<head><style>'
 					+ (isGrayscale ? 'html{filter:grayscale(100%)}' : '') // 是否灰度
 					+ (imageWidth > 0 ? `img{width:${imageWidth}px;transition:0.5s}` + (imageScaleMethod < 2 && imageScale != 1.0 ? `img:${imageScaleMethodWord}{transform:scale(${imageScale})}` : '') : '') // 正文图片宽度、缩放
+					+ '.bili,.miaopai,.ithome_super_player{display:block;text-align:center;border:solid #FB7299}.bili table{margin:auto}.miaopai{border-color:#FCEA4F}.ithome_super_player{border-color:#D13A34}.ithome_super_player::before{display:block;content:"微博视频"}'
+					+ `video{max-width:100%;width:${videoWidth}px}`
 					+ `img.img-zoom{transform:scale(${imageScale})}` // 正文图片缩放
 					+ (commentImageWidth > 0 ? `img.comment{width:${commentImageWidth}px}` + (imageScaleMethod < 2 && commentImageScale != 1.0 ? `img.comment:${imageScaleMethodWord}{transform:scale(${commentImageScale})}` : '') : '') // 评论图片宽度、缩放
 					+ `img.img-comment-zoom{transform:scale(${imageScale})}` // 评论图片缩放
@@ -1364,9 +1357,14 @@ export async function activate(context: vscode.ExtensionContext) {
 					+ '#scroll-to-top:hover{background-color:var(--vscode-button-hoverBackground);box-shadow:2px 2px 2px rgba(0,0,0,.25);}' // 回到顶部按钮悬浮样式
 					+ '</style><script>'
 					+ `let vscode=acquireVsCodeApi();const session=${session};`
-					+ `function ITH2OmeOpen(title,id) {
-						vscode.postMessage({command:"showContent",title,id});
-					}` // 打开相关文章
+					+ `document.addEventListener("click", event => {
+						const link = event.target.closest("a[href]");
+						if (!link || link.origin !== "https://www.ithome.com") return;
+						const article = link.pathname.match(/^\\/(\\d+)\\/(\\d+)\\/(\\d+)\\.htm$/);
+						if (!article) return;
+						event.preventDefault();
+						vscode.postMessage({command:"showContent",title:link.textContent,id:String(Number(article.slice(1).join("")))});
+					});` // 仅在插件内打开之家文章，专题及其他链接交给浏览器
 					+ `function voteArticleWebview(articleId,grade,support,against) {
 						if (articleId < 0)
 							vscode.postMessage({command:"showError", text:"请先取消投票！"});
@@ -1429,11 +1427,11 @@ export async function activate(context: vscode.ExtensionContext) {
 						}
 					});
 					window.addEventListener("DOMContentLoaded", autoLoadComments);window.addEventListener("scroll", autoLoadComments);`
-					+ `</script></head><h1>${article.title}</h1>` // 标题
-					+ (byline ? `<h3>${byline}</h3>` : '') // 新闻源、责编
+					+ `</script></head><h1>${escapeHtml(article.title)}</h1>` // 标题
+					+ (byline ? `<h3>${escapeHtml(byline)}</h3>` : '') // 新闻源、责编
 					+ (publishedAt ? `<h4>${new Date(publishedAt).toLocaleString('zh-CN')}</h4>` : '') // 发布时间
 					+ '<div style="position:sticky;top:0px"><a id="scroll-to-top" onclick="window.scrollTo({top:0,behavior:\'smooth\'});" aria-label="回到顶部"><img style="transform:none" src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPCEtLSBHZW5lcmF0b3I6IEFkb2JlIElsbHVzdHJhdG9yIDE5LjIuMCwgU1ZHIEV4cG9ydCBQbHVnLUluIC4gU1ZHIFZlcnNpb246IDYuMDAgQnVpbGQgMCkgIC0tPgo8c3ZnIHZlcnNpb249IjEuMSIgaWQ9IkxheWVyXzEiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHg9IjBweCIgeT0iMHB4IgoJIHZpZXdCb3g9IjAgMCAxNiAxNiIgc3R5bGU9ImVuYWJsZS1iYWNrZ3JvdW5kOm5ldyAwIDAgMTYgMTY7IiB4bWw6c3BhY2U9InByZXNlcnZlIj4KPHN0eWxlIHR5cGU9InRleHQvY3NzIj4KCS5zdDB7ZmlsbDojRkZGRkZGO30KCS5zdDF7ZmlsbDpub25lO30KPC9zdHlsZT4KPHRpdGxlPnVwY2hldnJvbjwvdGl0bGU+CjxwYXRoIGNsYXNzPSJzdDAiIGQ9Ik04LDUuMWwtNy4zLDcuM0wwLDExLjZsOC04bDgsOGwtMC43LDAuN0w4LDUuMXoiLz4KPHJlY3QgY2xhc3M9InN0MSIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ii8+Cjwvc3ZnPgo=" width="16" height="16"></a></div>' // 回到顶部按钮
-					+ `${imageWidth <= 0 ? content.replace(RegExp('<img[\\s\\S]*?>', 'g'), '#图片已屏蔽#') : (imageScaleMethod == 2 ? content.replace(RegExp('<img ', 'g'), '<img onclick="this.classList.toggle(\'img-zoom\')"') : content)}`; // 图片屏蔽/添加缩放命令
+					+ (imageScaleMethod == 2 ? content.replaceAll('<img ', '<img onclick="this.classList.toggle(\'img-zoom\')" ') : content);
 				panel!.webview.html += '<div id="grade">文章质量得分加载中</div>'
 				getJSON(`https://dyn.ithome.com/api/newsgrade/get?newsID=${id}` + (userId != -1 ? `&userID=${userId}` : '')).then(resGrade => {
 					if (session != contentSession) // 已切换到其它内容
@@ -1441,15 +1439,18 @@ export async function activate(context: vscode.ExtensionContext) {
 					panel!.webview.html = panel!.webview.html.replace('文章质量得分加载中', gradeFormat(Number(id), resGrade.body.me, resGrade.body.Grade, resGrade.body.g3, resGrade.body.g1));
 				});
 				if (showRelated) { // 显示相关文章
-					panel!.webview.html += '<hr><h2>相关文章</h2>';
+					panel!.webview.html += '<hr><h2 id="related">相关文章</h2>';
 					getJSON(`https://napi.ithome.com/api/news/getrelatednews/${id}`).then(resRelate => {
 						if (session != contentSession) // 已切换到其它内容
 							return;
 						let text = '<h2>相关文章</h2><ul>';
 						let relateList = resRelate.body.data.relatedNewsResponseModels;
-						for (let relatedNews of relateList)
-							text += `<li><a href="" onclick="ITH2OmeOpen('${relatedNews.newstitle}',${relatedNews.newsid})">${relatedNews.newstitle}</a></li>`;
-						panel!.webview.html = panel!.webview.html.replace('<h2>相关文章</h2>', text + '</ul>');
+						for (const relatedNews of relateList) {
+							const relatedId = Number(relatedNews.newsid);
+							if (Number.isSafeInteger(relatedId) && relatedId > 0)
+								text += `<li><a href="${articleUrl(String(relatedId))}">${escapeHtml(relatedNews.newstitle)}</a></li>`;
+						}
+						panel!.webview.html = panel!.webview.html.replace('<h2 id="related">相关文章</h2>', () => text + '</ul>');
 					});
 				}
 				if (showComment) { // 显示网友评论
