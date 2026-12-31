@@ -1,5 +1,8 @@
 .github/
 .vscode/
+img/article.png
+img/comment.png
+img/preview.png
 node_modules/
 out/**/*.map
 src/

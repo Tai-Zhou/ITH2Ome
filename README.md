@@ -9,6 +9,8 @@
 
 A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese technology portal.
 
+![在 VS Code 侧边栏浏览 IT之家资讯，在编辑器中阅读文章和评论](https://raw.githubusercontent.com/Tai-Zhou/ITH2Ome/main/img/article.png)
+
 - [功能](#功能)
   - [视图](#视图)
   - [查看内容](#查看内容)
@@ -34,14 +36,21 @@ A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese
 
 ### 查看内容
 
-对于“最新”、“热榜”与“热评”三个视图，鼠标悬浮可预览新闻相关信息，点击可在编辑器内查看内容，点击每条内容右侧图标可在浏览器中查看完整内容（建议将IT之家网址加入受信任的域以避免弹窗）。查看内容支持：
+在“最新”和“热榜”中，将鼠标悬停在文章标题上即可预览缩略图、发布时间和摘要。
+
+![在“最新”列表中悬停预览文章](https://raw.githubusercontent.com/Tai-Zhou/ITH2Ome/main/img/preview.png)
+
+点击“最新”、“热榜”或“热评”中的条目可在编辑器内阅读文章，点击条目右侧的地球图标可在浏览器中打开（建议将 IT之家网址加入受信任的域以避免弹窗）。查看内容支持：
 * 文章正文
 * 文章打分
 * 相关文章
 * 用户评论
-  * 地址、机型
+  * 用户等级、地区、机型
+  * 评论图片、引用和楼中楼回复
   * 支持反对，反对多于支持时可自动模糊
   * 自定义黑名单
+
+<img src="https://raw.githubusercontent.com/Tai-Zhou/ITH2Ome/main/img/comment.png" width="633" alt="文章评论区中的楼中楼回复、图片、引用和模糊评论">
 
 ### 启动
 
