@@ -3,7 +3,7 @@
 [![Version](https://vsmarketplacebadges.dev/version-short/astro-tai.ith2ome.svg?label=Version)](https://marketplace.visualstudio.com/items?itemName=astro-tai.ith2ome)
 [![VS Marketplace Installs](https://vsmarketplacebadges.dev/installs-short/astro-tai.ith2ome.svg?label=VS+Marketplace+Installs)](https://marketplace.visualstudio.com/items?itemName=astro-tai.ith2ome)
 [![Open VSX Downloads](https://img.shields.io/open-vsx/dt/astro-tai/ith2ome?label=Open+VSX+Downloads)](https://open-vsx.org/extension/astro-tai/ith2ome)
-[![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/tai-zhou/ith2ome/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-red)](https://github.com/tai-zhou/ith2ome/blob/main/LICENSE)
 
 [IT之家](https://www.ithome.com)第三方插件，划水特供版。*IT, H<sub>2</sub>O, and me.*
 
@@ -76,4 +76,4 @@ A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese
 
 ## 许可证
 
-本项目基于 [MIT 许可证](LICENSE)发行。
+本项目基于 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 发行。
