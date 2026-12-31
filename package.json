@@ -2,7 +2,7 @@
 	"name": "ith2ome",
 	"displayName": "ITH2Ome",
 	"description": "IT之家第三方插件，划水特供版",
-	"version": "1.13.1",
+	"version": "1.14.0",
 	"author": "https://github.com/Tai-Zhou",
 	"repository": {
 		"type": "git",
@@ -385,8 +385,16 @@
 				},
 				"ith2ome.defaultHotType": {
 					"type": "string",
-					"enum": ["read", "discuss", "score"],
-					"enumItemLabels": ["阅读榜", "热议榜", "打分榜"],
+					"enum": [
+						"read",
+						"discuss",
+						"score"
+					],
+					"enumItemLabels": [
+						"阅读榜",
+						"热议榜",
+						"打分榜"
+					],
 					"default": "read",
 					"description": "“热榜”启动时显示的榜单类型，默认展开日榜。"
 				},
