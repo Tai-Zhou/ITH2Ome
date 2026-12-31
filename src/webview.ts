@@ -1,5 +1,7 @@
 /// <reference lib="dom" />
 
+import type { ArticleGrade, VoteState } from './view-model';
+
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
 
 const vscode = acquireVsCodeApi();
@@ -25,19 +27,66 @@ function autoLoadComments() {
 		loadMoreComments();
 }
 
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
+	const node = document.createElement(tag);
+	if (className)
+		node.className = className;
+	if (text)
+		node.textContent = text;
+	return node;
+}
+
+function validVote(state: VoteState) {
+	return Number.isSafeInteger(state?.id) && state.id > 0 && Number.isSafeInteger(state.status)
+		&& Number.isSafeInteger(state.support) && state.support >= 0
+		&& Number.isSafeInteger(state.against) && state.against >= 0;
+}
+
+function voteLink(action: 'voteArticle' | 'voteComment', state: VoteState, isSupport: boolean) {
+	const article = action == 'voteArticle';
+	const positive = state.status == (article ? 2 : 1);
+	const negative = state.status == (article ? 0 : 2);
+	const selected = isSupport ? positive : negative;
+	const label = article ? (isSupport ? '有价值' : '无价值') : (isSupport ? '支持' : '反对');
+	const count = isSupport ? state.support : state.against;
+	const link = element('a', (selected ? 'voted ' : '') + (isSupport ? 'support' : 'against'),
+		article && !positive && !negative ? label : `${label}(${count})`);
+	const grade = article ? (isSupport ? 2 : 0) : (isSupport ? 1 : 2);
+	Object.assign(link.dataset, {
+		action, id: state.id, grade, support: state.support, against: state.against,
+		voted: selected ? 'yes' : positive || negative ? 'other' : 'no'
+	});
+	return link;
+}
+
+function renderGrade(grade: ArticleGrade) {
+	const target = document.getElementById('grade');
+	if (!target || !validVote(grade) || !Number.isFinite(grade.score))
+		return;
+	const summary = element('p');
+	const total = `${grade.support + grade.against} 人打分`;
+	if (grade.status == 2 || grade.status == 0)
+		summary.append('文章价值：', element('strong', '', String(grade.score)), ' 分， ' + total);
+	else
+		summary.textContent = '打分后显示文章质量得分，当前 ' + total;
+	target.replaceChildren(summary, voteLink('voteArticle', grade, true), voteLink('voteArticle', grade, false));
+}
+
+function renderCommentVote(target: HTMLElement, vote: VoteState) {
+	target.replaceChildren(voteLink('voteComment', vote, true), voteLink('voteComment', vote, false));
+}
+
 function vote(data: DOMStringMap) {
-	const article = data.action == 'voteArticle';
-	const id = Number(data.id);
-	const grade = Number(data.grade);
-	if (id < 0 || (!article && grade == 0)) {
+	if (data.voted == 'other') {
 		send('voteConflict');
 		return;
 	}
-	const cancel = grade < 0;
+	const article = data.action == 'voteArticle';
+	const cancel = data.voted == 'yes';
 	send(article ? 'voteArticle' : 'voteComment', {
-		id,
+		id: Number(data.id),
 		type: article ? (cancel ? 'cancel' : 'create') : (cancel ? 'cancelvote' : 'vote'),
-		grade: cancel ? (article ? grade + 3 : -grade) : grade,
+		grade: Number(data.grade),
 		support: Number(data.support),
 		against: Number(data.against)
 	});
@@ -96,6 +145,11 @@ document.addEventListener('error', event => {
 }, true);
 
 function formatComments() {
+	for (const target of document.querySelectorAll<HTMLElement>('[data-vote]')) {
+		const { vote, status, support, against } = target.dataset;
+		renderCommentVote(target, { id: Number(vote), status: Number(status), support: Number(support), against: Number(against) });
+		delete target.dataset.vote;
+	}
 	for (const image of document.querySelectorAll<HTMLImageElement>('img[data-fallback]'))
 		if (image.complete && !image.naturalWidth)
 			replaceAvatar(image);
@@ -109,24 +163,21 @@ window.addEventListener('message', event => {
 	const message = event.data;
 	if (message?.session !== session)
 		return;
-	if (['refreshGrade', 'refreshVote', 'appendComments'].includes(message.command) && typeof message.text != 'string')
+	if (message.command == 'appendComments' && typeof message.text != 'string')
 		return;
 	const more = document.getElementById('commentmore');
 	const link = more?.querySelector('a');
 	switch (message.command) {
-		case 'refreshGrade': {
-			const grade = document.getElementById('grade');
-			if (grade)
-				grade.innerHTML = message.text;
+		case 'refreshGrade':
+			renderGrade(message.grade);
 			break;
-		}
 		case 'refreshVote':
-			if (!Number.isSafeInteger(message.id))
+			if (!validVote(message.vote))
 				return;
 			for (const prefix of ['top-', 'hot-', '']) {
-				const target = document.getElementById('vote-' + prefix + message.id);
+				const target = document.getElementById('vote-' + prefix + message.vote.id);
 				if (target)
-					target.innerHTML = message.text;
+					renderCommentVote(target, message.vote);
 			}
 			break;
 		case 'appendComments':
@@ -153,3 +204,5 @@ window.addEventListener('message', event => {
 formatComments();
 autoLoadComments();
 window.addEventListener('scroll', autoLoadComments);
+if (document.getElementById('grade'))
+	send('ready');

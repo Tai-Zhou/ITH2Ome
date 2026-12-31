@@ -3,6 +3,7 @@ import * as path from 'path';
 import { randomBytes } from 'node:crypto';
 import CryptoJS from 'crypto-js';
 import { articleHtml, commentHtml, escapeHtml, httpsUrl } from './html';
+import type { ArticleGrade, VoteState } from './view-model';
 
 interface UserInfoJSON {
 	id: number, // ID
@@ -96,6 +97,7 @@ let commentCid: number = 0; // 评论翻页游标：当前已显示的最后一�
 let commentDone: boolean = false; // 评论是否已无更多
 let commentLoading: boolean = false; // 评论是否正在加载
 let contentSession: number = 0; // 查看内容会话令牌，切换内容时作废未返回的请求
+let articleGrade: ArticleGrade | undefined; // Webview 重新加载时恢复打分状态
 const ITHOME_EMOJI = ["爱你", "爱心", "挨揍", "暗中观察", "白鸡", "抱拳", "比心", "闭嘴", "不好惹的鸡", "不是吧", "不咋行", "不正经滑稽", "擦鼻血", "菜刀", "菜花", "超大的么么哒", "差强人意", "吃瓜", "吃惊", "呲牙笑", "大边框", "戴口罩", "大哭", "打脸", "大拇指", "弹出式摄像头", "蛋糕", "打你脸", "大眼卖萌", "对眼滑稽", "二哈", "烦", "非常惊讶", "愤怒", "佛系", "感兴趣", "给点吗", "狗头", "狗头不敢相信", "狗头斜眼", "害羞", "好的", "好的呀", "哈欠", "哈士奇", "嘿哈", "黑脸", "黑脸流汗", "红花", "坏笑", "滑稽", "滑稽鸡", "黄花", "惊讶", "囧", "拒绝", "考拉呆住", "可爱", "可爱滑稽", "酷", "苦脸", "骷髅", "苦中作乐", "蓝花", "老哥稳", "蜡烛", "流鼻血", "刘海屏", "流汗", "流汗滑稽", "路", "绿帽子", "马", "猫", "迷惑", "南", "南倒了", "念经", "你看我有在笑啊", "柠檬精", "你说啥", "牛", "哦吼", "胖次滑稽", "喷", "喷鼻血", "啤酒", "铺路", "强颜欢笑", "恰柠檬", "潜水", "庆祝", "拳头", "让我康康", "如花", "色", "胜利", "什么鬼", "手掌", "衰", "双挖孔屏", "水滴屏", "睡觉", "太阳", "摊手", "舔狗", "偷看", "吐", "托脸", "秃头", "兔子", "挖槽屏", "委屈", "委屈哭", "微笑", "握手", "我挺好的", "五瓣花", "捂脸笑哭", "相机", "小恶魔", "小黄鸡", "小鸡", "笑哭", "小拇指", "行吧行吧", "熊猫", "嘘", "药丸", "一本正经", "阴险笑", "幽灵", "右挖孔屏", "原谅他", "晕", "再见", "赞", "炸弹", "炸弹狂", "这个好这个好", "真服了", "猪", "专业团队", "左挖孔屏", "之家", "水库", "六六六", "发抖", "感谢", "期待"]; // 之家表情包
 let config: vscode.WorkspaceConfiguration; // 所有设置信息
 let userHash: string = ''; // 通行证 Cookie
@@ -369,27 +371,6 @@ function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论�
 }
 
 
-function voteAttributes(action: 'voteArticle' | 'voteComment', id: number, grade: number, support: number, against: number) {
-	return `data-action="${action}" data-id="${id}" data-grade="${grade}" data-support="${support}" data-against="${against}"`;
-}
-
-function commentVoteFormat(commentId: number, support: number, against: number, voteStatus: number) { // 生成评论投票
-	support = Number(support);
-	against = Number(against);
-	let supportId = 1, againstId = 2;
-	let supportClass = "", againstClass = "";
-	if (voteStatus == 1) { // 已支持
-		supportId = -1;
-		againstId = 0;
-		supportClass = "voted ";
-	} else if (voteStatus == 2) { // 已反对
-		supportId = 0;
-		againstId = -2;
-		againstClass = "voted ";
-	}
-	return `<a class="${supportClass}support" ${voteAttributes('voteComment', commentId, supportId, support, against)}>支持(${support})</a><a class="${againstClass}against" ${voteAttributes('voteComment', commentId, againstId, support, against)}>反对(${against})</a>`;
-}
-
 function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 生成评论
 	const commentId = Number(comment.id);
 	if (Number.isSafeInteger(commentId) && commentId > 0)
@@ -411,7 +392,7 @@ function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 
 	else if (blurNegativeComment && comment.support < comment.against)
 		commentClass = "blur";
 	const replyCount = idPrefix == 'hot-' ? '' : `<span class="reply-count">回复(${comment.children?.length ?? 0})</span>`;
-	return '<li class="comment-item">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" data-fallback="${fallback}">` : '') + `<div class="comment-info"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" class="nickname">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div class="floor">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${commentId}">${commentVoteFormat(commentId, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
+	return '<li class="comment-item">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" data-fallback="${fallback}">` : '') + `<div class="comment-info"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" class="nickname">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div class="floor">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${commentId}" data-vote="${commentId}" data-status="${Number(comment.voteStatus ?? -1)}" data-support="${Number(comment.support)}" data-against="${Number(comment.against)}"></span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
 }
 
 function commentListFormat(commentList: CommentJSON[], idPrefix: string): string { // 生成一组评论（不含外层列表）
@@ -495,18 +476,11 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 	});
 }
 
-function gradeFormat(articleId: number, voteGrade: number, grade: number, support: number, against: number): string { // 生成文章得分和投票按钮
-	articleId = Number(articleId);
-	grade = Number(grade);
-	support = Number(support);
-	against = Number(against);
-	if (voteGrade == 2) // 有价值
-		return `<p>文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="voted support" ${voteAttributes('voteArticle', articleId, -1, support - 1, against)}>有价值(${support})</a><a class="against" ${voteAttributes('voteArticle', -1, 0, support - 1, against)}>无价值(${against})</a>`;
-	if (voteGrade == 0) // 无价值
-		return `<p>文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="support" ${voteAttributes('voteArticle', -1, 2, support, against - 1)}>有价值(${support})</a><a class="voted against" ${voteAttributes('voteArticle', articleId, -3, support, against - 1)}>无价值(${against})</a>`;
-	// 未投票
-	return `<p>打分后显示文章质量得分，当前 ${support + against} 人打分</p><a class="support" ${voteAttributes('voteArticle', articleId, 2, support, against)}>有价值</a><a class="against" ${voteAttributes('voteArticle', articleId, 0, support, against)}>无价值</a>`
+function updateGrade(panel: vscode.WebviewPanel, session: number, grade: ArticleGrade) {
+	articleGrade = grade;
+	panel.webview.postMessage({ session, command: 'refreshGrade', grade });
 }
+
 
 function voteArticle(panel: vscode.WebviewPanel, session: number, articleId: number, voteType: string, voteGrade: number, support: number, against: number) { // 文章投票
 	if (userHash == '') // 未登录
@@ -517,15 +491,17 @@ function voteArticle(panel: vscode.WebviewPanel, session: number, articleId: num
 			return;
 		if (!resGrade?.ok || !resGrade.body)
 			return vscode.window.showErrorMessage("打分失败，请检查账号和网络！");
-		if (voteType != "create") // 取消投票
+		if (voteType == 'cancel') {
+			if (voteGrade == 2)
+				support = Math.max(0, support - 1);
+			else
+				against = Math.max(0, against - 1);
 			voteGrade = 1;
-		else { // 刷新投票人数数据
-			support = resGrade.body.g3;
-			against = resGrade.body.g1;
+		} else {
+			support = Number(resGrade.body.g3);
+			against = Number(resGrade.body.g1);
 		}
-		panel.webview.postMessage({
-			session, command: 'refreshGrade', text: gradeFormat(articleId, voteGrade, resGrade.body.Grade, support, against)
-		});
+		updateGrade(panel, session, { id: articleId, status: voteGrade, score: Number(resGrade.body.Grade) || 0, support, against });
 	});
 }
 
@@ -552,9 +528,8 @@ function voteComment(panel: vscode.WebviewPanel, session: number, commentId: num
 			++support;
 		else // 反对
 			++against;
-		panel.webview.postMessage({
-			session, command: 'refreshVote', id: commentId, text: commentVoteFormat(commentId, support, against, typeId)
-		});
+		const vote: VoteState = { id: commentId, status: typeId, support, against };
+		panel.webview.postMessage({ session, command: 'refreshVote', vote });
 	});
 }
 
@@ -1297,6 +1272,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				return;
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
 			activeArticleId = 0;
+			articleGrade = undefined;
 			commentIds.clear();
 			commentNewsId = '';
 			failedArticle = undefined;
@@ -1315,6 +1291,10 @@ export async function activate(context: vscode.ExtensionContext) {
 						if (!panel || message?.session !== contentSession)
 							return;
 						switch (message.command) {
+							case 'ready':
+								if (articleGrade)
+									panel.webview.postMessage({ session: contentSession, command: 'refreshGrade', grade: articleGrade });
+								break;
 							case 'showContent': // 打开之家文章
 								if (typeof message.title == 'string' && typeof message.id == 'string' && /^\d+$/.test(message.id))
 									vscode.commands.executeCommand('ith2ome.showContent', message.title, message.id);
@@ -1425,10 +1405,16 @@ export async function activate(context: vscode.ExtensionContext) {
 					+ '<div class="scroll-container"><a id="scroll-to-top" data-action="scrollTop" aria-label="回到顶部"><svg width="16" height="16" viewBox="0 0 16 16"><path fill="white" d="M8 4 0 12h1.5L8 5.5 14.5 12H16z"/></svg></a></div>'
 					+ content;
 				panel!.webview.html += '<div id="grade">文章质量得分加载中</div>'
-				getJSON(`https://dyn.ithome.com/api/newsgrade/get?newsID=${id}` + (userId != -1 ? `&userID=${userId}` : '')).then(resGrade => {
+				getJSON(`https://dyn.ithome.com/api/newsgrade/get?newsID=${id}` + (userId != -1 ? `&userID=${userId}` : '')).catch(() => undefined).then(resGrade => {
 					if (session != contentSession) // 已切换到其它内容
 						return;
-					panel!.webview.html = panel!.webview.html.replace('<div id="grade">文章质量得分加载中</div>', () => '<div id="grade">' + gradeFormat(Number(id), resGrade.body.me, resGrade.body.Grade, resGrade.body.g3, resGrade.body.g1) + '</div>');
+					const data = resGrade?.body;
+					if (!resGrade?.ok || !data)
+						return;
+					updateGrade(panel!, session, {
+						id: Number(id), status: Number(data.me ?? 1), score: Number(data.Grade) || 0,
+						support: Number(data.g3), against: Number(data.g1)
+					});
 				});
 				if (showRelated) { // 显示相关文章
 					panel!.webview.html += '<hr><h2 id="related">相关文章</h2>';
