@@ -361,7 +361,7 @@ function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论�
 	return content + '</div>'
 }
 
-function commentVoteFormat(commentId: number, reply: number, support: number, against: number, voteStatus: number) { // 生成评论投票
+function commentVoteFormat(commentId: number, support: number, against: number, voteStatus: number) { // 生成评论投票
 	let supportId = 1, againstId = 2;
 	let supportClass = "", againstClass = "";
 	if (voteStatus == 1) { // 已支持
@@ -373,7 +373,7 @@ function commentVoteFormat(commentId: number, reply: number, support: number, ag
 		againstId = -2;
 		againstClass = "voted ";
 	}
-	return `<span style="margin-right:3em">回复(${reply})</span><a class="${supportClass}support" onclick="voteCommentWebview(${commentId},${supportId},${reply},${support},${against})">支持(${support})</a><a class="${againstClass}against" onclick="voteCommentWebview(${commentId},${againstId},${reply},${support},${against})">反对(${against})</a>`;
+	return `<a class="${supportClass}support" onclick="voteCommentWebview(${commentId},${supportId},${support},${against})">支持(${support})</a><a class="${againstClass}against" onclick="voteCommentWebview(${commentId},${againstId},${support},${against})">反对(${against})</a>`;
 }
 
 function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 生成评论
@@ -389,7 +389,8 @@ function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 
 		commentItemClass = "blur";
 	else if (blurNegativeComment && comment.support < comment.against)
 		commentClass = "blur";
-	return '<li style="margin:1em 0em">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${comment.userInfo.userAvatar}" onerror="this.src='${panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png')))}';this.onerror=null">` : '') + `<div style="margin-left:${showAvatar ? 5 : 0}em"><strong title="软媒通行证数字ID：${comment.userInfo.id}" style="font-size:1.2em">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${comment.userInfo.level}｜${comment.city}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + comment.aiHint : ''}</sup><div style="float:right">${comment.floorStr} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + comment.referText + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${linkFormat(content)}${commentPictureFormat(comment.pictures)}</div><div id="vote-${idPrefix}${comment.id}">${commentVoteFormat(comment.id, comment.children ? comment.children.length : 0, comment.support, comment.against, comment.voteStatus)}</div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
+	const replyCount = idPrefix == 'hot-' ? '' : `<span style="margin-right:3em">回复(${comment.children?.length ?? 0})</span>`;
+	return '<li style="margin:1em 0em">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${comment.userInfo.userAvatar}" onerror="this.src='${panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png')))}';this.onerror=null">` : '') + `<div style="margin-left:${showAvatar ? 5 : 0}em"><strong title="软媒通行证数字ID：${comment.userInfo.id}" style="font-size:1.2em">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${comment.userInfo.level}｜${comment.city}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + comment.aiHint : ''}</sup><div style="float:right">${comment.floorStr} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + comment.referText + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${linkFormat(content)}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${comment.id}">${commentVoteFormat(comment.id, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
 }
 
 function commentListFormat(commentList: CommentJSON[], idPrefix: string): string { // 生成一组评论（不含外层列表）
@@ -502,7 +503,7 @@ function voteArticle(panel: vscode.WebviewPanel, articleId: number, voteType: st
 }
 
 
-function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: string, typeId: number, reply: number, support: number, against: number) { // 评论投票
+function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: string, typeId: number, support: number, against: number) { // 评论投票
 	if (userHash == '') // 未登录
 		return vscode.window.showErrorMessage("请先登录之家账号！");
 	// 因为要改 origin，所以不能在 webview 里请求，要转发至 vscode，再用 fetch 请求后转发回 webview
@@ -523,7 +524,7 @@ function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: st
 		else // 反对
 			++against;
 		panel.webview.postMessage({
-			command: 'refreshVote', id: commentId, text: commentVoteFormat(commentId, reply, support, against, typeId)
+			command: 'refreshVote', id: commentId, text: commentVoteFormat(commentId, support, against, typeId)
 		});
 	});
 }
@@ -1271,7 +1272,7 @@ export async function activate(context: vscode.ExtensionContext) {
 								voteArticle(panel!, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'voteComment': // 评论投票
-								voteComment(panel!, message.id, message.type, message.grade, message.reply, message.support, message.against);
+								voteComment(panel!, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'retryComments': // 重试首屏评论
 								if (message.session === contentSession && panel && !commentLoading && panel.webview.html.includes(COMMENTS_RETRY_HTML)) {
@@ -1374,13 +1375,13 @@ export async function activate(context: vscode.ExtensionContext) {
 						else
 							vscode.postMessage({command:"voteArticle", id:${id}, type:"create", grade, support, against});
 					}` // 文章质量投票
-					+ `function voteCommentWebview(commentId,grade,reply,support,against) {
+					+ `function voteCommentWebview(commentId,grade,support,against) {
 						if (grade == 0)
 							vscode.postMessage({command:"showError", text:"请先取消投票！"});
 						else if (grade < 0)
-							vscode.postMessage({command:"voteComment", id:commentId, type:"cancelvote", grade: -grade, reply, support, against});
+							vscode.postMessage({command:"voteComment", id:commentId, type:"cancelvote", grade: -grade, support, against});
 						else
-							vscode.postMessage({command:"voteComment", id:commentId, type:"vote", grade, reply, support, against});
+							vscode.postMessage({command:"voteComment", id:commentId, type:"vote", grade, support, against});
 					}` // 评论投票
 					+ `function loadMoreComments() {
 						let more = document.querySelector("#commentmore a");
