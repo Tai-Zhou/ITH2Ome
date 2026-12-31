@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { randomBytes } from 'node:crypto';
 import CryptoJS from 'crypto-js';
 import { articleHtml, commentHtml, escapeHtml, httpsUrl } from './html';
 
@@ -90,6 +91,7 @@ let extensionPath: string; // 插件路径
 let extensionContext: vscode.ExtensionContext; // 插件上下文
 let panel: vscode.WebviewPanel | undefined = undefined; // 查看内容窗口
 let commentNewsId: string = ''; // 评论所属文章 newsid
+const commentIds = new Set<number>(); // 当前文章已加载的评论和回复
 let commentCid: number = 0; // 评论翻页游标：当前已显示的最后一条评论 id
 let commentDone: boolean = false; // 评论是否已无更多
 let commentLoading: boolean = false; // 评论是否正在加载
@@ -316,7 +318,7 @@ function numberFormat(num: number): string { // 中文数字显示格式化
 
 function commentUserNickNameFormat(userInfo: UserInfoJSON) {
 	const name = escapeHtml(userInfo.userNick);
-	return userInfo.m == 9 || userInfo.m == 1 ? `<span style="color:#3264b4">${name}</span>` : name;
+	return userInfo.m == 9 || userInfo.m == 1 ? `<span class="staff">${name}</span>` : name;
 }
 
 function commentDeviceTailFormat(deviceTail: DeviceTailJSON) {
@@ -324,7 +326,7 @@ function commentDeviceTailFormat(deviceTail: DeviceTailJSON) {
 		return '';
 	return [deviceTail, ...(deviceTail.extraTails ?? [])].map(device => {
 		const color = /^#[\da-f]{6}$/i.test(device.darkColor) ? device.darkColor : 'inherit';
-		return `｜<span style="color:${color}">${escapeHtml(device.name)}</span>`;
+		return `｜<span data-color="${color}">${escapeHtml(device.name)}</span>`;
 	}).join('');
 }
 
@@ -335,11 +337,11 @@ function commentReplyFormat(comment: CommentJSON) { // 生成回复
 function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论图片
 	if (!pictures?.length)
 		return '';
-	let content = '<div style="text-align:center">';
+	let content = '<div class="pictures">';
 	for (const picture of pictures) {
 		const src = httpsUrl(picture.src);
 		if (commentImageWidth > 0 && src)
-			content += `<img class="comment" src="${escapeHtml(src)}"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-comment-zoom\')"/>' : '/>');
+			content += `<img class="comment" src="${escapeHtml(src)}">`;
 		else
 			content += '#图片已屏蔽#';
 	}
@@ -347,8 +349,11 @@ function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论�
 }
 
 
+function voteAttributes(action: 'voteArticle' | 'voteComment', id: number, grade: number, support: number, against: number) {
+	return `data-action="${action}" data-id="${id}" data-grade="${grade}" data-support="${support}" data-against="${against}"`;
+}
+
 function commentVoteFormat(commentId: number, support: number, against: number, voteStatus: number) { // 生成评论投票
-	commentId = Number(commentId);
 	support = Number(support);
 	against = Number(against);
 	let supportId = 1, againstId = 2;
@@ -362,10 +367,13 @@ function commentVoteFormat(commentId: number, support: number, against: number, 
 		againstId = -2;
 		againstClass = "voted ";
 	}
-	return `<a class="${supportClass}support" onclick="voteCommentWebview(${commentId},${supportId},${support},${against})">支持(${support})</a><a class="${againstClass}against" onclick="voteCommentWebview(${commentId},${againstId},${support},${against})">反对(${against})</a>`;
+	return `<a class="${supportClass}support" ${voteAttributes('voteComment', commentId, supportId, support, against)}>支持(${support})</a><a class="${againstClass}against" ${voteAttributes('voteComment', commentId, againstId, support, against)}>反对(${against})</a>`;
 }
 
 function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 生成评论
+	const commentId = Number(comment.id);
+	if (Number.isSafeInteger(commentId) && commentId > 0)
+		commentIds.add(commentId);
 	const fallback = escapeHtml(panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png'))));
 	const avatar = escapeHtml(httpsUrl(comment.userInfo.userAvatar)) || fallback;
 	const content = commentHtml(comment.elements.map(element => element.content).join(''), text =>
@@ -374,7 +382,7 @@ function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 
 			if (i < 0)
 				return token;
 			const src = panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'ithomEmoji', i + '.svg')));
-			return `<img style="width:1.3em;vertical-align:text-bottom" src="${escapeHtml(src)}">`;
+			return `<img class="emoji" src="${escapeHtml(src)}">`;
 		}));
 	let commentClass = ""; // 多反对评论：只模糊正文
 	let commentItemClass = ""; // 黑名单用户：整条评论模糊（包裹头像与信息块）
@@ -382,8 +390,8 @@ function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 
 		commentItemClass = "blur";
 	else if (blurNegativeComment && comment.support < comment.against)
 		commentClass = "blur";
-	const replyCount = idPrefix == 'hot-' ? '' : `<span style="margin-right:3em">回复(${comment.children?.length ?? 0})</span>`;
-	return '<li style="margin:1em 0em">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" onerror="this.src='${fallback}';this.onerror=null">` : '') + `<div style="margin-left:${showAvatar ? 5 : 0}em"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" style="font-size:1.2em">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div style="float:right">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${Number(comment.id)}">${commentVoteFormat(comment.id, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
+	const replyCount = idPrefix == 'hot-' ? '' : `<span class="reply-count">回复(${comment.children?.length ?? 0})</span>`;
+	return '<li class="comment-item">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" data-fallback="${fallback}">` : '') + `<div class="comment-info"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" class="nickname">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div class="floor">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${commentId}">${commentVoteFormat(commentId, comment.support, comment.against, comment.voteStatus)}</span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
 }
 
 function commentListFormat(commentList: CommentJSON[], idPrefix: string): string { // 生成一组评论（不含外层列表）
@@ -411,7 +419,7 @@ function commentFormat(commentList: CommentJSON[], commentTitle: string, more: b
 		idPrefix = 'hot-';
 	let commentContent = `<h2>${commentTitle}</h2><ul>` + commentListFormat(commentList, idPrefix);
 	if (more) // 列表末尾的“加载更多评论”链接，进入视口时自动触发
-		commentContent += '<li id="commentmore"><a style="text-decoration:underline;cursor:pointer" onclick="loadMoreComments()">加载更多评论 ...</a></li>';
+		commentContent += '<li id="commentmore"><a data-action="moreComments">加载更多评论 ...</a></li>';
 	return '<hr>' + commentContent + '</ul>';
 }
 
@@ -424,7 +432,7 @@ function commentSn(newsId: string): string { // 评论接口的文章 sn（newsi
 }
 
 const COMMENTS_LOADING_HTML = '<hr><h2>评论区加载中</h2>';
-const COMMENTS_RETRY_HTML = `<hr><h2>评论加载失败，<a style="text-decoration:underline;cursor:pointer" onclick="vscode.postMessage({command:'retryComments',session})">点击重试</a></h2>`;
+const COMMENTS_RETRY_HTML = '<hr><h2>评论加载失败，<a data-action="retryComments">点击重试</a></h2>';
 
 function loadComments(panel: vscode.WebviewPanel, id: string, session: number, initial: boolean) { // 加载评论，initial 为首次加载，否则为翻页
 	if (initial) { // 首次加载时重置翻页状态
@@ -446,7 +454,7 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 			if (initial)
 				panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, COMMENTS_RETRY_HTML);
 			else
-				panel.webview.postMessage({ command: 'commentsError' });
+				panel.webview.postMessage({ session, command: 'commentsError' });
 			return;
 		}
 		let topComments: CommentJSON[] = content.topComments ?? [];
@@ -458,10 +466,10 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 				: '<hr><h2>暂无评论</h2>');
 		else if (comments.length == 0) { // 翻页取不到新评论即到底
 			commentDone = true;
-			panel.webview.postMessage({ command: 'commentsDone' });
+			panel.webview.postMessage({ session, command: 'commentsDone' });
 		}
 		else // 追加本页评论
-			panel.webview.postMessage({ command: 'appendComments', text: commentListFormat(comments, '') });
+			panel.webview.postMessage({ session, command: 'appendComments', text: commentListFormat(comments, '') });
 		if (comments.length > 0) // 翻页游标取本页最后一条评论 id
 			commentCid = comments[comments.length - 1].id;
 	});
@@ -473,19 +481,21 @@ function gradeFormat(articleId: number, voteGrade: number, grade: number, suppor
 	support = Number(support);
 	against = Number(against);
 	if (voteGrade == 2) // 有价值
-		return `<p id="grade">文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="voted support" onclick="voteArticleWebview(${articleId},-1,${support - 1},${against})">有价值(${support})</a><a class="against" onclick="voteArticleWebview(-1,0,${support - 1},${against})">无价值(${against})</a>`;
+		return `<p>文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="voted support" ${voteAttributes('voteArticle', articleId, -1, support - 1, against)}>有价值(${support})</a><a class="against" ${voteAttributes('voteArticle', -1, 0, support - 1, against)}>无价值(${against})</a>`;
 	if (voteGrade == 0) // 无价值
-		return `<p id="grade">文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="support" onclick="voteArticleWebview(-1,2,${support},${against - 1})">有价值(${support})</a><a class="voted against" onclick="voteArticleWebview(${articleId},-3,${support},${against - 1})">无价值(${against})</a>`;
+		return `<p>文章价值：<strong>${grade}</strong> 分， ${support + against} 人打分</p><a class="support" ${voteAttributes('voteArticle', -1, 2, support, against - 1)}>有价值(${support})</a><a class="voted against" ${voteAttributes('voteArticle', articleId, -3, support, against - 1)}>无价值(${against})</a>`;
 	// 未投票
-	return `<p id="grade">打分后显示文章质量得分，当前 ${support + against} 人打分</p><a class="support" onclick="voteArticleWebview(${articleId},2,${support},${against})">有价值</a><a class="against" onclick="voteArticleWebview(${articleId},0,${support},${against})">无价值</a>`
+	return `<p>打分后显示文章质量得分，当前 ${support + against} 人打分</p><a class="support" ${voteAttributes('voteArticle', articleId, 2, support, against)}>有价值</a><a class="against" ${voteAttributes('voteArticle', articleId, 0, support, against)}>无价值</a>`
 }
 
-function voteArticle(panel: vscode.WebviewPanel, articleId: number, voteType: string, voteGrade: number, support: number, against: number) { // 文章投票
+function voteArticle(panel: vscode.WebviewPanel, session: number, articleId: number, voteType: string, voteGrade: number, support: number, against: number) { // 文章投票
 	if (userHash == '') // 未登录
 		return vscode.window.showErrorMessage("请先登录之家账号！");
 	// 因为要改 origin，所以不能在 webview 里请求，要转发至 vscode，再用 fetch 请求后转发回 webview
-	getJSON(`https://dyn.ithome.com/api/newsgrade/${voteType}?user=${userHash}&newsid=${articleId}&grade=${voteGrade}`, { Origin: "https://www.ithome.com" }).then(resGrade => {
-		if (!resGrade.ok)
+	getJSON(`https://dyn.ithome.com/api/newsgrade/${voteType}?user=${userHash}&newsid=${articleId}&grade=${voteGrade}`, { Origin: "https://www.ithome.com" }).catch(() => undefined).then(resGrade => {
+		if (session != contentSession)
+			return;
+		if (!resGrade?.ok || !resGrade.body)
 			return vscode.window.showErrorMessage("打分失败，请检查账号和网络！");
 		if (voteType != "create") // 取消投票
 			voteGrade = 1;
@@ -494,18 +504,20 @@ function voteArticle(panel: vscode.WebviewPanel, articleId: number, voteType: st
 			against = resGrade.body.g1;
 		}
 		panel.webview.postMessage({
-			command: 'refreshGrade', text: gradeFormat(articleId, voteGrade, resGrade.body.Grade, support, against)
+			session, command: 'refreshGrade', text: gradeFormat(articleId, voteGrade, resGrade.body.Grade, support, against)
 		});
 	});
 }
 
 
-function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: string, typeId: number, support: number, against: number) { // 评论投票
+function voteComment(panel: vscode.WebviewPanel, session: number, commentId: number, voteType: string, typeId: number, support: number, against: number) { // 评论投票
 	if (userHash == '') // 未登录
 		return vscode.window.showErrorMessage("请先登录之家账号！");
 	// 因为要改 origin，所以不能在 webview 里请求，要转发至 vscode，再用 fetch 请求后转发回 webview
-	getJSON(`https://cmt.ithome.com/api/comment/${voteType}?commentId=${commentId}&typeId=${typeId}&userhash=${userHash}`, { Origin: "https://www.ithome.com" }).then(resVote => {
-		if (!resVote.ok)
+	getJSON(`https://cmt.ithome.com/api/comment/${voteType}?commentId=${commentId}&typeId=${typeId}&userhash=${userHash}`, { Origin: "https://www.ithome.com" }).catch(() => undefined).then(resVote => {
+		if (session != contentSession)
+			return;
+		if (!resVote?.ok || !resVote.body)
 			return vscode.window.showErrorMessage("投票失败，请检查账号和网络！");
 		if (!resVote.body.success) { // 已投票，但插件没有投票信息，本处刷新信息
 			vscode.window.showErrorMessage(`投票失败，${resVote.body.message}！`);
@@ -521,7 +533,7 @@ function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: st
 		else // 反对
 			++against;
 		panel.webview.postMessage({
-			command: 'refreshVote', id: commentId, text: commentVoteFormat(commentId, support, against, typeId)
+			session, command: 'refreshVote', id: commentId, text: commentVoteFormat(commentId, support, against, typeId)
 		});
 	});
 }
@@ -1204,6 +1216,19 @@ function updateUnreadBadge(count: number) { // 更新侧边栏未读数徽标
 	latestTreeView.badge = showUnread && count > 0 ? { value: count, tooltip: `手动刷新后有 ${count} 篇新文章` } : undefined;
 }
 
+function webviewHead(webview: vscode.Webview): string {
+	const nonce = randomBytes(24).toString('base64');
+	const script = webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'out', 'webview', 'main.js')));
+	const policy = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src ${webview.cspSource} https:; media-src https:; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'`;
+	return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(policy)}">`
+		+ `<script nonce="${nonce}" src="${escapeHtml(script)}" defer></script><style nonce="${nonce}">`
+		+ 'a[data-action]{cursor:pointer}a[data-action^="retry"],#commentmore a{text-decoration:underline}';
+}
+
+function isCount(value: number) {
+	return Number.isSafeInteger(value) && value >= 0;
+}
+
 export async function activate(context: vscode.ExtensionContext) {
 	extensionPath = context.extensionPath;
 	extensionContext = context;
@@ -1216,6 +1241,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	let comment = new CommentProvider();
 	let calendar = new CalendarProvider();
 	let failedArticle: { title: string, id: string } | undefined;
+	let activeArticleId = 0;
 	vscode.window.registerTreeDataProvider('ith2ome.account', account);
 	vscode.window.registerTreeDataProvider('ith2ome.search', search);
 	latestTreeView = vscode.window.createTreeView('ith2ome.latest', { treeDataProvider: latest }); // 需要视图句柄才能显示未读徽标
@@ -1250,51 +1276,62 @@ export async function activate(context: vscode.ExtensionContext) {
 			if (typeof title != 'string' || !/^\d+$/.test(String(id)) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
 				return;
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
+			activeArticleId = 0;
+			commentIds.clear();
+			commentNewsId = '';
 			failedArticle = undefined;
 			if (panel) { // 若标签页已存在
 				panel.reveal(vscode.window.activeTextEditor ? vscode.window.activeTextEditor.viewColumn : undefined);
 				panel.title = titleFormat(title);
 			} else { // 若标签页未开启或已关闭
-				panel = vscode.window.createWebviewPanel('ith2ome', titleFormat(title), { preserveFocus: true, viewColumn: vscode.ViewColumn.One }, { enableScripts: true });
+				panel = vscode.window.createWebviewPanel('ith2ome', titleFormat(title), { preserveFocus: true, viewColumn: vscode.ViewColumn.One }, {
+					enableScripts: true,
+					enableForms: false,
+					localResourceRoots: ['img', 'out/webview'].map(dir => vscode.Uri.file(path.join(extensionPath, dir)))
+				});
 				panel.iconPath = vscode.Uri.file(path.join(extensionPath, 'img/icon.svg'));
 				panel.webview.onDidReceiveMessage(
 					message => {
+						if (!panel || message?.session !== contentSession)
+							return;
 						switch (message.command) {
 							case 'showContent': // 打开之家文章
-								vscode.commands.executeCommand('ith2ome.showContent', message.title, message.id);
+								if (typeof message.title == 'string' && typeof message.id == 'string' && /^\d+$/.test(message.id))
+									vscode.commands.executeCommand('ith2ome.showContent', message.title, message.id);
 								break;
 							case 'retryContent':
-								if (message.session === contentSession && failedArticle)
+								if (failedArticle)
 									vscode.commands.executeCommand('ith2ome.showContent', failedArticle.title, failedArticle.id);
 								break;
 							case 'voteArticle': // 文章投票
-								voteArticle(panel!, message.id, message.type, message.grade, message.support, message.against);
+								if (activeArticleId && message.id === activeArticleId && ['create', 'cancel'].includes(message.type)
+									&& [0, 2].includes(message.grade) && isCount(message.support) && isCount(message.against))
+									voteArticle(panel, contentSession, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'voteComment': // 评论投票
-								voteComment(panel!, message.id, message.type, message.grade, message.support, message.against);
+								if (commentIds.has(message.id) && ['vote', 'cancelvote'].includes(message.type)
+									&& [1, 2].includes(message.grade) && isCount(message.support) && isCount(message.against))
+									voteComment(panel, contentSession, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'retryComments': // 重试首屏评论
-								if (message.session === contentSession && panel && !commentLoading && panel.webview.html.includes(COMMENTS_RETRY_HTML)) {
+								if (commentNewsId && !commentLoading && panel.webview.html.includes(COMMENTS_RETRY_HTML)) {
 									panel.webview.html = panel.webview.html.replace(COMMENTS_RETRY_HTML, COMMENTS_LOADING_HTML);
 									loadComments(panel, commentNewsId, contentSession, true);
 								}
 								break;
 							case 'moreComments': // 加载更多评论
-								if (message.session === contentSession && panel)
+								if (commentNewsId && commentCid)
 									loadComments(panel, commentNewsId, contentSession, false);
 								break;
-							case 'showInfo':
-								vscode.window.showInformationMessage(message.text);
-								break;
-							case 'showError':
-								vscode.window.showErrorMessage(message.text);
+							case 'voteConflict':
+								vscode.window.showErrorMessage('请先取消投票！');
 								break;
 						}
 					},
 					undefined,
 					context.subscriptions
 				);
-				panel.onDidDispose(() => { panel = undefined; failedArticle = undefined; ++contentSession; }, null, context.subscriptions); // 关闭面板后作废在途请求
+				panel.onDidDispose(() => { panel = undefined; commentIds.clear(); failedArticle = undefined; ++contentSession; }, null, context.subscriptions); // 关闭面板后作废在途请求
 			}
 			const articleId = String(id);
 			const cached = latest.articles.get(articleId) ?? hot.articles.get(articleId);
@@ -1306,9 +1343,11 @@ export async function activate(context: vscode.ExtensionContext) {
 					return;
 				if (typeof article?.title != 'string' || !article.title || typeof article.content != 'string' || !article.content.trim()) {
 					failedArticle = { title, id: articleId };
-					panel!.webview.html = `<hr><h2 role="alert">文章加载失败，<a style="text-decoration:underline;cursor:pointer" onclick="this.onclick=null;acquireVsCodeApi().postMessage({command:'retryContent',session:${session}})">点击重试</a></h2>`;
+					panel!.webview.html = webviewHead(panel!.webview)
+						+ `</style></head><body data-session="${session}"><hr><h2 role="alert">文章加载失败，<a data-action="retryContent">点击重试</a></h2>`;
 					return;
 				}
+				activeArticleId = Number(articleId);
 				panel!.title = titleFormat(article.title);
 				const { html: content, videos } = articleHtml(article.content, imageWidth > 0, videoWidth > 0, hideAdTips);
 				for (const [bvid, placeholder] of videos) {
@@ -1323,11 +1362,11 @@ export async function activate(context: vscode.ExtensionContext) {
 						const stat = data.stat;
 						const card = `<div class="bili"><h4><a href="https://www.bilibili.com/video/${bvid}">哔哩哔哩视频：${escapeHtml(data.title)}</a></h4>`
 							+ (imageWidth > 0 && picture ? `<img src="${picture}" alt="哔哩哔哩视频封面">` : '')
-							+ `<table style="border-spacing:1.5em 0.5em"><tr><th>观看</th><th>弹幕</th><th>评论</th><th>点赞</th><th>收藏</th><th>投币</th><th>转发</th><th>发布时间</th></tr>`
+							+ `<table class="video-stats"><tr><th>观看</th><th>弹幕</th><th>评论</th><th>点赞</th><th>收藏</th><th>投币</th><th>转发</th><th>发布时间</th></tr>`
 							+ `<tr><td>${numberFormat(stat.view)}</td><td>${numberFormat(stat.danmaku)}</td><td>${numberFormat(stat.reply)}</td><td>${numberFormat(stat.like)}</td><td>${numberFormat(stat.favorite)}</td><td>${numberFormat(stat.coin)}</td><td>${numberFormat(stat.share)}</td><td>${new Date(data.pubdate * 1000).toLocaleString('zh-CN')}</td></tr></table>`
-							+ '<table style="text-align:center;border-spacing:2em 0em;padding-bottom:1em"><tr><td>'
+							+ '<table class="video-owner"><tr><td>'
 							+ (imageWidth > 0 && face ? `<img class="video-avatar" src="${face}"><br>` : '')
-							+ `<strong><a href="https://space.bilibili.com/${Number(data.owner.mid)}">${escapeHtml(data.owner.name)}</a></strong></td><td><p style="white-space:pre-wrap;text-align:left">${escapeHtml(data.desc)}</p></td></tr></table></div>`;
+							+ `<strong><a href="https://space.bilibili.com/${Number(data.owner.mid)}">${escapeHtml(data.owner.name)}</a></strong></td><td><p>${escapeHtml(data.desc)}</p></td></tr></table></div>`;
 						panel!.webview.html = panel!.webview.html.replaceAll(placeholder, () => card);
 					});
 				}
@@ -1337,14 +1376,17 @@ export async function activate(context: vscode.ExtensionContext) {
 					article.editor && `责编：${article.editor}`
 				].filter(Boolean).join('｜');
 				const publishedAt = article.postDate || article.orderTime;
-				panel!.webview.html = '<head><style>'
+				panel!.webview.html = webviewHead(panel!.webview)
+					+ '.staff{color:#3264b4}.pictures{text-align:center}.comment-item{margin:1em 0}.reply-count{margin-right:3em}.nickname{font-size:1.2em}.floor{float:right}'
+					+ 'img.emoji{width:1.3em;vertical-align:text-bottom;transform:none}.avatar+.comment-info{margin-left:5em}.scroll-container{position:sticky;top:0}'
+					+ '.video-stats{border-spacing:1.5em 0.5em}.video-owner{text-align:center;border-spacing:2em 0;padding-bottom:1em}.video-owner p{white-space:pre-wrap;text-align:left}'
 					+ (isGrayscale ? 'html{filter:grayscale(100%)}' : '') // 是否灰度
 					+ (imageWidth > 0 ? `img{width:${imageWidth}px;transition:0.5s}` + (imageScaleMethod < 2 && imageScale != 1.0 ? `img:${imageScaleMethodWord}{transform:scale(${imageScale})}` : '') : '') // 正文图片宽度、缩放
 					+ '.bili,.miaopai,.ithome_super_player{display:block;text-align:center;border:solid #FB7299}.bili table{margin:auto}.miaopai{border-color:#FCEA4F}.ithome_super_player{border-color:#D13A34}.ithome_super_player::before{display:block;content:"微博视频"}'
 					+ `video{max-width:100%;width:${videoWidth}px}`
 					+ `img.img-zoom{transform:scale(${imageScale})}` // 正文图片缩放
 					+ (commentImageWidth > 0 ? `img.comment{width:${commentImageWidth}px}` + (imageScaleMethod < 2 && commentImageScale != 1.0 ? `img.comment:${imageScaleMethodWord}{transform:scale(${commentImageScale})}` : '') : '') // 评论图片宽度、缩放
-					+ `img.img-comment-zoom{transform:scale(${imageScale})}` // 评论图片缩放
+					+ `img.img-comment-zoom{transform:scale(${commentImageScale})}` // 评论图片缩放
 					+ 'img.avatar{float:left;height:4em;width:4em;border-radius:50%;transform:none}img.video-avatar{height:6em;width:6em;border-radius:50%;transform:none}' // 头像样式
 					+ 'blockquote{margin:0.5em;padding:0.5em;border-left:3px solid #007acc;font-style:italic}' // 引文样式
 					+ '#grade{display:block;text-align:center}' // 文章质量得分样式
@@ -1355,88 +1397,16 @@ export async function activate(context: vscode.ExtensionContext) {
 					+ `.blur:hover{filter:blur();transition:0.5s}`
 					+ '#scroll-to-top{position:absolute;width:40px;height:40px;right:5px;margin-top:calc(100vh - 65px);background-color:var(--vscode-button-background,#444);border-color:var(--vscode-button-border);border-radius:50%;cursor:pointer;box-shadow:1px 1px 1px rgba(0,0,0,.25);outline:none;display:flex;justify-content:center;align-items:center;}' // 回到顶部按钮样式
 					+ '#scroll-to-top:hover{background-color:var(--vscode-button-hoverBackground);box-shadow:2px 2px 2px rgba(0,0,0,.25);}' // 回到顶部按钮悬浮样式
-					+ '</style><script>'
-					+ `let vscode=acquireVsCodeApi();const session=${session};`
-					+ `document.addEventListener("click", event => {
-						const link = event.target.closest("a[href]");
-						if (!link || link.origin !== "https://www.ithome.com") return;
-						const article = link.pathname.match(/^\\/(\\d+)\\/(\\d+)\\/(\\d+)\\.htm$/);
-						if (!article) return;
-						event.preventDefault();
-						vscode.postMessage({command:"showContent",title:link.textContent,id:String(Number(article.slice(1).join("")))});
-					});` // 仅在插件内打开之家文章，专题及其他链接交给浏览器
-					+ `function voteArticleWebview(articleId,grade,support,against) {
-						if (articleId < 0)
-							vscode.postMessage({command:"showError", text:"请先取消投票！"});
-						else if (grade < 0)
-							vscode.postMessage({command:"voteArticle", id:${id}, type:"cancel", grade: grade + 3, support, against});
-						else
-							vscode.postMessage({command:"voteArticle", id:${id}, type:"create", grade, support, against});
-					}` // 文章质量投票
-					+ `function voteCommentWebview(commentId,grade,support,against) {
-						if (grade == 0)
-							vscode.postMessage({command:"showError", text:"请先取消投票！"});
-						else if (grade < 0)
-							vscode.postMessage({command:"voteComment", id:commentId, type:"cancelvote", grade: -grade, support, against});
-						else
-							vscode.postMessage({command:"voteComment", id:commentId, type:"vote", grade, support, against});
-					}` // 评论投票
-					+ `function loadMoreComments() {
-						let more = document.querySelector("#commentmore a");
-						if (!more || more.dataset.loading) return;
-						more.dataset.loading = "1";
-						more.innerText = "评论加载中 ...";
-						vscode.postMessage({command:"moreComments",session});
-					}` // 加载更多评论
-					+ `function autoLoadComments() {
-						let more = document.getElementById("commentmore");
-						if (more && more.getBoundingClientRect().top <= window.innerHeight + 200) loadMoreComments();
-					}` // 滚动到底自动加载评论
-					+ `window.addEventListener("message", event=>{
-						const message = event.data;
-						if (message.command == "refreshGrade") // 更新投票信息
-							document.getElementById("grade").innerHTML = message.text;
-						else if (message.command == "refreshVote") // 更新评论信息
-							for (let prefix of ["top-", "hot-", ""]) {
-								let target = document.getElementById("vote-"+prefix+message.id);
-								if (target)
-									target.innerHTML = message.text;
-							}
-						else if (message.command == "appendComments") { // 追加评论
-							let more = document.getElementById("commentmore");
-							if (more) {
-								more.insertAdjacentHTML("beforebegin", message.text);
-								let link = more.querySelector("a");
-								if (link) {
-									link.dataset.loading = "";
-									link.innerText = "加载更多评论 ...";
-								}
-							}
-							autoLoadComments();
-						}
-						else if (message.command == "commentsDone") { // 评论已全部加载，移除加载链接
-							let more = document.getElementById("commentmore");
-							if (more) more.remove();
-						}
-						else if (message.command == "commentsError") { // 评论加载失败，点击重试
-							let link = document.querySelector("#commentmore a");
-							if (link) {
-								link.dataset.loading = "";
-								link.innerText = "加载失败，点击重试";
-							}
-						}
-					});
-					window.addEventListener("DOMContentLoaded", autoLoadComments);window.addEventListener("scroll", autoLoadComments);`
-					+ `</script></head><h1>${escapeHtml(article.title)}</h1>` // 标题
+					+ `</style></head><body data-session="${session}" data-click-zoom="${imageScaleMethod == 2}"><h1>${escapeHtml(article.title)}</h1>` // 标题
 					+ (byline ? `<h3>${escapeHtml(byline)}</h3>` : '') // 新闻源、责编
 					+ (publishedAt ? `<h4>${new Date(publishedAt).toLocaleString('zh-CN')}</h4>` : '') // 发布时间
-					+ '<div style="position:sticky;top:0px"><a id="scroll-to-top" onclick="window.scrollTo({top:0,behavior:\'smooth\'});" aria-label="回到顶部"><img style="transform:none" src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPCEtLSBHZW5lcmF0b3I6IEFkb2JlIElsbHVzdHJhdG9yIDE5LjIuMCwgU1ZHIEV4cG9ydCBQbHVnLUluIC4gU1ZHIFZlcnNpb246IDYuMDAgQnVpbGQgMCkgIC0tPgo8c3ZnIHZlcnNpb249IjEuMSIgaWQ9IkxheWVyXzEiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHg9IjBweCIgeT0iMHB4IgoJIHZpZXdCb3g9IjAgMCAxNiAxNiIgc3R5bGU9ImVuYWJsZS1iYWNrZ3JvdW5kOm5ldyAwIDAgMTYgMTY7IiB4bWw6c3BhY2U9InByZXNlcnZlIj4KPHN0eWxlIHR5cGU9InRleHQvY3NzIj4KCS5zdDB7ZmlsbDojRkZGRkZGO30KCS5zdDF7ZmlsbDpub25lO30KPC9zdHlsZT4KPHRpdGxlPnVwY2hldnJvbjwvdGl0bGU+CjxwYXRoIGNsYXNzPSJzdDAiIGQ9Ik04LDUuMWwtNy4zLDcuM0wwLDExLjZsOC04bDgsOGwtMC43LDAuN0w4LDUuMXoiLz4KPHJlY3QgY2xhc3M9InN0MSIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ii8+Cjwvc3ZnPgo=" width="16" height="16"></a></div>' // 回到顶部按钮
-					+ (imageScaleMethod == 2 ? content.replaceAll('<img ', '<img onclick="this.classList.toggle(\'img-zoom\')" ') : content);
+					+ '<div class="scroll-container"><a id="scroll-to-top" data-action="scrollTop" aria-label="回到顶部"><svg width="16" height="16" viewBox="0 0 16 16"><path fill="white" d="M8 4 0 12h1.5L8 5.5 14.5 12H16z"/></svg></a></div>'
+					+ content;
 				panel!.webview.html += '<div id="grade">文章质量得分加载中</div>'
 				getJSON(`https://dyn.ithome.com/api/newsgrade/get?newsID=${id}` + (userId != -1 ? `&userID=${userId}` : '')).then(resGrade => {
 					if (session != contentSession) // 已切换到其它内容
 						return;
-					panel!.webview.html = panel!.webview.html.replace('文章质量得分加载中', gradeFormat(Number(id), resGrade.body.me, resGrade.body.Grade, resGrade.body.g3, resGrade.body.g1));
+					panel!.webview.html = panel!.webview.html.replace('<div id="grade">文章质量得分加载中</div>', () => '<div id="grade">' + gradeFormat(Number(id), resGrade.body.me, resGrade.body.Grade, resGrade.body.g3, resGrade.body.g1) + '</div>');
 				});
 				if (showRelated) { // 显示相关文章
 					panel!.webview.html += '<hr><h2 id="related">相关文章</h2>';
