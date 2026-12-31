@@ -1,5 +1,5 @@
 import sanitizeHtml from 'sanitize-html';
-import type { CommentPart } from './view-model';
+import { articleIdFromUrl, isMediaPath, type CommentPart, type MediaBase } from './view-model';
 
 export function escapeHtml(value: unknown): string {
 	return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -20,33 +20,71 @@ function cleanLink(tagName: string, attribs: Record<string, string>) {
 	return { tagName, attribs: { ...attribs, href: httpsUrl(attribs.href) } };
 }
 
-export function commentParts(text: string): CommentPart[] {
+export function mediaPath(value: unknown, base: MediaBase): string {
+	const url = typeof value == 'string' ? URL.parse(value) : null;
+	if (!url || url.protocol != 'https:' || url.origin + '/' != base || url.username || url.password)
+		return '';
+	const path = url.pathname.slice(1) + url.search;
+	return isMediaPath(path, base) ? path : '';
+}
+
+function appendCommentText(parts: CommentPart[], text: string) {
+	let start = 0;
+	// 先取完整网址，再判断域名，避免把站外链接参数中的地址识别为独立链接。
+	for (const match of text.matchAll(/(?<![\w+.-])https?:\/\/[^\s<>"'，。！？、；：（）【】《》“”‘’]+/gi)) {
+		let end = match[0].length;
+		while (end && '.,;!?)]'.includes(match[0][end - 1]))
+			end--;
+		const label = match[0].slice(0, end);
+		const articleId = articleIdFromUrl(label);
+		if (!articleId)
+			continue;
+		if (match.index > start)
+			parts.push({ text: text.slice(start, match.index) });
+		parts.push({ text: label, articleId });
+		start = match.index + label.length;
+	}
+	if (start < text.length)
+		parts.push({ text: text.slice(start) });
+}
+
+export function commentParts(elements: { content: string, link?: unknown }[]): CommentPart[] {
 	const parts: CommentPart[] = [];
-	let href: string | undefined;
-	// 只提取文字、换行和链接。Webview 使用文本节点展示，不接收 HTML。
-	sanitizeHtml(text, {
-		allowedTags: ['a', 'br'],
-		onOpenTag(tag, attrs) {
-			if (tag == 'a')
-				href = httpsUrl(attrs.href) || undefined;
-			if (tag == 'br')
-				parts.push({ text: '\n' });
-		},
-		onCloseTag(tag) {
-			if (tag == 'a')
-				href = undefined;
-		},
-		textFilter(escaped) {
-			// textFilter 收到的是已转义的文本，按原文显示一层实体。
-			const value = escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
-			const last = parts.at(-1);
-			if (last && last.href == href)
-				last.text += value;
-			else
-				parts.push({ text: value, href });
-			return '';
+	for (const element of elements) {
+		const link = typeof element.link == 'string' && element.link ? element.link : undefined;
+		let href = link;
+		let text = '';
+		function flush() {
+			if (!text)
+				return;
+			if (href === undefined)
+				appendCommentText(parts, text);
+			else // 站外链接和专题只保留原标签的文字。
+				parts.push({ text, articleId: articleIdFromUrl(href) });
+			text = '';
 		}
-	});
+		sanitizeHtml(element.content, {
+			allowedTags: [],
+			onOpenTag(tag, attrs) {
+				if (tag == 'a') {
+					flush();
+					href = attrs.href ?? '';
+				} else if (tag == 'br')
+					text += '\n';
+			},
+			onCloseTag(tag) {
+				if (tag == 'a') {
+					flush();
+					href = link;
+				}
+			},
+			textFilter(escaped) {
+				text += escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+				return '';
+			}
+		});
+		flush();
+	}
 	return parts;
 }
 

@@ -2,8 +2,8 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { randomBytes } from 'node:crypto';
 import CryptoJS from 'crypto-js';
-import { articleHtml, commentParts, escapeHtml, httpsUrl } from './html';
-import type { ArticleGrade, CommentSections, CommentView, VoteState } from './view-model';
+import { articleHtml, commentParts, escapeHtml, httpsUrl, mediaPath } from './html';
+import { AVATAR_BASE, COMMENT_IMAGE_BASE, type ArticleGrade, type CommentSections, type CommentView, type VoteState } from './view-model';
 
 interface UserInfoJSON {
 	id: number, // ID
@@ -355,7 +355,7 @@ function commentView(comment: CommentJSON, includeReplies: boolean): CommentView
 		userId: Number(user.id),
 		nickname: user.userNick,
 		isStaff: user.m == 9 || user.m == 1,
-		avatar: showAvatar ? httpsUrl(user.userAvatar) : undefined,
+		avatarPath: showAvatar ? mediaPath(user.userAvatar, AVATAR_BASE) : undefined,
 		level: user.level,
 		city: comment.city,
 		devices: device ? [device, ...(device.extraTails ?? [])].map(tail => ({ name: tail.name, color: tail.darkColor })) : [],
@@ -363,8 +363,8 @@ function commentView(comment: CommentJSON, includeReplies: boolean): CommentView
 		floor: `${comment.floorStr} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}`,
 		reference: comment.referText,
 		reply: comment.replyFloorStr ? { floor: comment.replyFloorStr, name: comment.replyUserInfo?.userNick ?? '' } : undefined,
-		parts: commentParts((comment.elements ?? []).map(element => element.content).join('')),
-		pictures: (comment.pictures ?? []).map(picture => commentImageWidth > 0 ? httpsUrl(picture.src) : ''),
+		parts: commentParts(comment.elements ?? []),
+		picturePaths: (comment.pictures ?? []).map(picture => commentImageWidth > 0 ? mediaPath(picture.src, COMMENT_IMAGE_BASE) : ''),
 		blur: isBlocked ? 'item' : blurContent ? 'content' : undefined, // 黑名单模糊整条，多反对只模糊正文
 		children: includeReplies ? (comment.children ?? []).map(reply => commentView(reply, false)) : []
 	};
@@ -989,7 +989,8 @@ function hotCommentItem({ news, comment }: HotComment): Ith2omeItem {
 			tooltip.appendMarkdown('*').appendText(line.trim()).appendMarkdown('*\n\n');
 	}
 	for (const picture of pictures) {
-		const image = previewImage(picture.thumbSrc || picture.src, '评论图片');
+		const path = mediaPath(picture.thumbSrc, COMMENT_IMAGE_BASE) || mediaPath(picture.src, COMMENT_IMAGE_BASE);
+		const image = path && previewImage(COMMENT_IMAGE_BASE + path, '评论图片');
 		if (image)
 			tooltip.appendMarkdown(image + '\n\n');
 	}

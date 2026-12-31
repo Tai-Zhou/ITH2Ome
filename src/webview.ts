@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import type { ArticleGrade, CommentSections, CommentView, VoteState } from './view-model';
+import { AVATAR_BASE, COMMENT_IMAGE_BASE, articleIdFromUrl, isMediaPath, type ArticleGrade, type CommentSections, type CommentView, type VoteState } from './view-model';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
 
@@ -103,6 +103,9 @@ document.addEventListener('click', event => {
 		return;
 	}
 	switch (link.dataset.action) {
+		case 'showContent':
+			send('showContent', { title: link.textContent, id: link.dataset.id });
+			break;
 		case 'voteArticle':
 		case 'voteComment':
 			vote(link.dataset);
@@ -123,13 +126,11 @@ document.addEventListener('click', event => {
 			break;
 		default: {
 			// 仅在插件内打开之家文章，专题及其他链接交给浏览器。
-			if (link.origin != 'https://www.ithome.com')
-				return;
-			const article = link.pathname.match(/^\/(\d+)\/(\d+)\/(\d+)\.htm$/);
-			if (!article)
+			const id = articleIdFromUrl(link.href);
+			if (!id)
 				return;
 			event.preventDefault();
-			send('showContent', { title: link.textContent, id: String(Number(article.slice(1).join(''))) });
+			send('showContent', { title: link.textContent, id });
 		}
 	}
 });
@@ -149,10 +150,6 @@ document.addEventListener('error', event => {
 const commentsRoot = document.getElementById('comments');
 const images = commentsRoot?.dataset.images;
 const emojiNames = new Map(ITHOME_EMOJI.map((name, index) => [name, index]));
-
-function isHttps(value: unknown): value is string {
-	return typeof value == 'string' && URL.parse(value)?.protocol == 'https:';
-}
 
 function appendText(parent: HTMLElement, text: string) {
 	for (const token of text.split(/(\n|\[[^[\]\n]+\])/)) {
@@ -179,20 +176,23 @@ function commentBody(comment: CommentView) {
 	if (comment.reply)
 		body.append(`回复 ${comment.reply.floor} `, element('strong', '', comment.reply.name), '：');
 	for (const part of comment.parts) {
-		if (isHttps(part.href)) {
+		if (typeof part?.text != 'string')
+			continue;
+		if (typeof part.articleId == 'string' && /^\d+$/.test(part.articleId)) {
 			const link = element('a');
-			link.href = part.href;
+			link.dataset.action = 'showContent';
+			link.dataset.id = part.articleId;
 			appendText(link, part.text);
 			body.append(link);
 		} else
 			appendText(body, part.text);
 	}
-	if (comment.pictures.length) {
+	if (comment.picturePaths.length) {
 		const pictures = element('div', 'pictures');
-		for (const src of comment.pictures) {
-			if (isHttps(src)) {
+		for (const path of comment.picturePaths) {
+			if (isMediaPath(path, COMMENT_IMAGE_BASE)) {
 				const picture = element('img', 'comment');
-				picture.src = src;
+				picture.src = COMMENT_IMAGE_BASE + path;
 				pictures.append(picture);
 			} else
 				pictures.append('#图片已屏蔽#');
@@ -205,12 +205,12 @@ function commentBody(comment: CommentView) {
 function commentItem(comment: CommentView, prefix: string) {
 	const item = element('li', 'comment-item');
 	const wrapper = element('div', comment.blur == 'item' ? 'blur' : '');
-	if (comment.avatar !== undefined) {
+	if (comment.avatarPath !== undefined) {
 		const avatar = element('img', 'avatar');
 		const fallback = `${images}/noavatar.png`;
-		if (isHttps(comment.avatar)) {
+		if (isMediaPath(comment.avatarPath, AVATAR_BASE)) {
 			avatar.dataset.fallback = fallback;
-			avatar.src = comment.avatar;
+			avatar.src = AVATAR_BASE + comment.avatarPath;
 		} else
 			avatar.src = fallback;
 		wrapper.append(avatar);
@@ -255,7 +255,7 @@ function commentItems(comments: CommentView[], prefix: string) {
 	const items = document.createDocumentFragment();
 	for (const comment of comments) {
 		if (!validVote(comment?.vote) || !Array.isArray(comment.children) || !Array.isArray(comment.parts)
-			|| !Array.isArray(comment.devices) || !Array.isArray(comment.pictures))
+			|| !Array.isArray(comment.devices) || !Array.isArray(comment.picturePaths))
 			continue;
 		items.append(commentItem(comment, prefix));
 	}
