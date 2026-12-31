@@ -431,6 +431,9 @@ function commentSn(newsId: string): string { // 评论接口的文章 sn（newsi
 	}).ciphertext.toString();
 }
 
+const COMMENTS_LOADING_HTML = '<hr><h2>评论区加载中</h2>';
+const COMMENTS_RETRY_HTML = `<hr><h2>评论加载失败，<a style="text-decoration:underline;cursor:pointer" onclick="vscode.postMessage({command:'retryComments',session})">点击重试</a></h2>`;
+
 function loadComments(panel: vscode.WebviewPanel, id: string, session: number, initial: boolean) { // 加载评论，initial 为首次加载，否则为翻页
 	if (initial) { // 首次加载时重置翻页状态
 		commentNewsId = id;
@@ -441,14 +444,15 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 	if (commentLoading || commentDone)
 		return;
 	commentLoading = true;
-	getJSON(`https://cmt.ithome.com/apiv2/comment/getnewscomment?sn=${commentSn(commentNewsId)}&appver=933${commentOrder ? '&latest=1' : ''}${commentCid ? '&cid=' + commentCid : ''}`).then(resComment => {
+	const request = getJSON(`https://cmt.ithome.com/apiv2/comment/getnewscomment?sn=${commentSn(commentNewsId)}&appver=933${commentOrder ? '&latest=1' : ''}${commentCid ? '&cid=' + commentCid : ''}`);
+	request.catch(() => undefined).then(resComment => {
 		if (session != contentSession) // 已切换到其它内容，丢弃本次结果
 			return;
 		commentLoading = false;
-		let content = resComment.body ? resComment.body.content : undefined;
+		const content = resComment?.ok && resComment.body?.success !== false ? resComment.body?.content : undefined;
 		if (!content) { // 加载失败：首次提示重试，翻页恢复链接
 			if (initial)
-				panel.webview.html = panel.webview.html.replace('<hr><h2>评论区加载中</h2>', '<hr><h2>评论加载失败，请刷新重试</h2>');
+				panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, COMMENTS_RETRY_HTML);
 			else
 				panel.webview.postMessage({ command: 'commentsError' });
 			return;
@@ -457,7 +461,7 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 		let hotComments: CommentJSON[] = content.hotComments ?? [];
 		let comments: CommentJSON[] = content.comments ?? [];
 		if (initial)
-			panel.webview.html = panel.webview.html.replace('<hr><h2>评论区加载中</h2>', topComments.length + hotComments.length + comments.length > 0
+			panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, topComments.length + hotComments.length + comments.length > 0
 				? commentFormat(topComments, '置顶评论') + commentFormat(hotComments, '热门评论') + commentFormat(comments, '最' + commentOrderWord + '评论', true)
 				: '<hr><h2>暂无评论</h2>');
 		else if (comments.length == 0) { // 翻页取不到新评论即到底
@@ -886,8 +890,8 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 	}
 	topicChildren(element: Ith2omeItem): Promise<Ith2omeItem[]> { // 展开专题时懒加载子文章，同一节点复用同一请求
 		if (!element.topicPromise)
-			element.topicPromise = getText('https://www.ithome.com/zt/' + element.topicSlug).then(res => {
-				if (!res.ok) { // 失败不缓存，展开或点击重试时会重新拉取
+			element.topicPromise = getText('https://www.ithome.com/zt/' + element.topicSlug).catch(() => undefined).then(res => {
+				if (!res?.ok) { // 失败不缓存，展开或点击重试时会重新拉取
 					element.topicPromise = undefined;
 					return [{
 						label: '专题加载失败，点击重试',
@@ -1284,8 +1288,15 @@ export async function activate(context: vscode.ExtensionContext) {
 							case 'voteComment': // 评论投票
 								voteComment(panel!, message.id, message.type, message.grade, message.reply, message.support, message.against);
 								break;
+							case 'retryComments': // 重试首屏评论
+								if (message.session === contentSession && panel && !commentLoading && panel.webview.html.includes(COMMENTS_RETRY_HTML)) {
+									panel.webview.html = panel.webview.html.replace(COMMENTS_RETRY_HTML, COMMENTS_LOADING_HTML);
+									loadComments(panel, commentNewsId, contentSession, true);
+								}
+								break;
 							case 'moreComments': // 加载更多评论
-								loadComments(panel!, commentNewsId, contentSession, false);
+								if (message.session === contentSession && panel)
+									loadComments(panel, commentNewsId, contentSession, false);
 								break;
 							case 'showInfo':
 								vscode.window.showInformationMessage(message.text);
@@ -1368,7 +1379,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					+ '#scroll-to-top{position:absolute;width:40px;height:40px;right:5px;margin-top:calc(100vh - 65px);background-color:var(--vscode-button-background,#444);border-color:var(--vscode-button-border);border-radius:50%;cursor:pointer;box-shadow:1px 1px 1px rgba(0,0,0,.25);outline:none;display:flex;justify-content:center;align-items:center;}' // 回到顶部按钮样式
 					+ '#scroll-to-top:hover{background-color:var(--vscode-button-hoverBackground);box-shadow:2px 2px 2px rgba(0,0,0,.25);}' // 回到顶部按钮悬浮样式
 					+ '</style><script>'
-					+ 'let vscode=acquireVsCodeApi();'
+					+ `let vscode=acquireVsCodeApi();const session=${session};`
 					+ `function ITH2OmeOpen(title,id) {
 						vscode.postMessage({command:"showContent",title,id});
 					}` // 打开相关文章
@@ -1393,7 +1404,7 @@ export async function activate(context: vscode.ExtensionContext) {
 						if (!more || more.dataset.loading) return;
 						more.dataset.loading = "1";
 						more.innerText = "评论加载中 ...";
-						vscode.postMessage({command:"moreComments"});
+						vscode.postMessage({command:"moreComments",session});
 					}` // 加载更多评论
 					+ `function autoLoadComments() {
 						let more = document.getElementById("commentmore");
@@ -1458,7 +1469,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					});
 				}
 				if (showComment) { // 显示网友评论
-					panel!.webview.html += '<hr><h2>评论区加载中</h2>';
+					panel!.webview.html += COMMENTS_LOADING_HTML;
 					loadComments(panel!, id, session, true);
 				}
 			});
@@ -1493,8 +1504,8 @@ export async function activate(context: vscode.ExtensionContext) {
 			latest.refresh(typeof refreshType == 'string' || refreshType === 1 ? refreshType : 0);
 		}),
 		vscode.commands.registerCommand('ith2ome.loadTopic', (element: Ith2omeItem) => { // 加载专题子文章，仅供树内使用
-			element.topicPromise = undefined;
-			latest.update.fire(element);
+			if (!element.topicPromise) // 失败时已清空，重复点击不能作废正在进行的重试
+				latest.update.fire(element);
 		}),
 		vscode.commands.registerCommand('ith2ome.hotRefresh', () => { // 刷新“热榜”
 			refreshConfig();
