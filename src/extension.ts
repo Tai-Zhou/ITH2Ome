@@ -119,9 +119,9 @@ let keyWords: string[]; // 关键词列表
 let keysLength: number[]; // 关键词长度
 let keyWordsPush: boolean; // 自动刷新时提醒命中所设关键词的新文
 let blockWords: string[]; // 屏蔽词列表
-let period: number; // “热榜”榜单，仅在启动时从设置中读取
-const PERIOD_DICT = ['48', 'weekhot', 'weekcomment', 'month']; // “热榜”榜单字典
 const SEARCH_PAGE_SIZE = 20; // “搜索”每页条数
+const LATEST_FEED_URL = 'https://napi.ithome.com/api/news/indexv2/chrome/933';
+const NEWS_FLAG_GRAYSCALE = 1 << 6; // 实测与旧接口的 btheme 对应
 let showThumbs: boolean; // “热评”显示点赞数
 let hideAd: boolean; // 文章列表隐藏广告
 let hideAdTips: boolean; // 查看内容隐藏广告声明
@@ -207,7 +207,14 @@ function linkCheck(url: string): vscode.Uri { // 检查链接是否以 https:// 
 	return vscode.Uri.parse(url.substring(0, 5) == 'https' ? url : 'https://www.ithome.com' + url);
 }
 
-function specialTopicSlug(url: string): string { // 检查链接是否为专题页并提取 slug
+function articleUrl(id: string): string { // 部分列表只返回 newsid，例如 1050291 对应 /1/050/291.htm
+	const digits = id.padStart(7, '0');
+	return `https://www.ithome.com/${digits.slice(0, -6)}/${digits.slice(-6, -3)}/${digits.slice(-3)}.htm`;
+}
+
+function specialTopicSlug(url?: string | null): string { // 检查链接是否为专题页并提取 slug
+	if (!url)
+		return '';
 	let pos = url.indexOf('ithome.com/zt/');
 	if (pos == -1)
 		return '';
@@ -255,11 +262,11 @@ function eventTimeFormat(value: string): string { // 事件时刻格式化（按
 }
 
 function newsFormat(news: any, icon: string): Ith2omeItem { // TreeItem 对象格式化
-	let time = new Date(news.postdate).toLocaleString('zh-CN');
+	let time = news.postdate ? new Date(news.postdate).toLocaleString('zh-CN') : '';
 	let highlights = highlight(news.title);
 	let id = contentKey(news);
-	let counts = [news.hitcount == undefined ? '' : `点击数：${news.hitcount}`, news.commentcount == undefined ? '' : `评论数：${news.commentcount}`].filter(text => text).join('｜'); // 搜索结果没有评论数、专题子文章没有点击数
-	let tooltip = new vscode.MarkdownString(`**${news.title}**\n\n` + (previewImageWidth > 0 ? `<img src="${news.image}" width="${previewImageWidth}">` : '') + `\n\n*${time}*\n\n${news.description}\n\n${counts}`);
+	let counts = icon == 'search' || news.commentcount == undefined ? '' : `评论数：${news.commentcount}`;
+	let tooltip = new vscode.MarkdownString([`**${news.title}**`, previewImageWidth > 0 && news.image ? `<img src="${news.image}" width="${previewImageWidth}">` : '', time && `*${time}*`, news.description, counts].filter(Boolean).join('\n\n'));
 	tooltip.supportHtml = true;
 	return {
 		label: { highlights: highlights, label: news.title },
@@ -267,10 +274,10 @@ function newsFormat(news: any, icon: string): Ith2omeItem { // TreeItem 对象�
 		iconPath: new vscode.ThemeIcon(icon.length != 3 && highlights.length ? 'lightbulb' : icon),
 		id: icon + id,
 		description: time,
-		resourceUri: linkCheck(news.url),
+		resourceUri: linkCheck(news.url?.trim() || articleUrl(id)),
 		tooltip,
 		command: specialTopicSlug(news.url) ? undefined : { title: '查看内容', command: 'ith2ome.showContent', arguments: [news.title, id] }, // 专题不再支持打开页面
-		shareInfo: `标题：${news.title}\n时间：${time}\n内容：${news.description}\n${counts}\n`
+		shareInfo: [`标题：${news.title}`, time && `时间：${time}`, news.description && `内容：${news.description}`, counts].filter(Boolean).join('\n') + '\n'
 	};
 }
 
@@ -682,6 +689,65 @@ class SearchProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 搜索
 	}
 }
 
+interface FeedArticle {
+	id: number;
+	title: string;
+	link: string;
+	flag?: number;
+	shareUrl?: string;
+	specialLink?: string;
+	images?: string[];
+	thumb?: string;
+	newsMemo?: string;
+	commentCount?: number;
+	orderTime?: string;
+	postDate?: string;
+	smallTags?: { tagType: number, text: string }[];
+	content?: string;
+	sourceName?: string;
+	author?: string;
+	editor?: string;
+}
+
+function feedNews(feedType: number, article: FeedArticle) {
+	const url = [article.specialLink, article.shareUrl, article.link].find(link => typeof link == 'string' && link.startsWith('https://'));
+	const isTopic = !!url && !!specialTopicSlug(url);
+	if (typeof article.title != 'string' || !article.title)
+		return;
+	if (!isTopic && (feedType == 10001 || !Number.isSafeInteger(article.id) || article.id <= 0))
+		return;
+	const tags = Array.isArray(article.smallTags) ? article.smallTags.map(tag => tag?.text) : [];
+	return {
+		newsid: article.id,
+		title: article.title,
+		url,
+		image: article.images?.[0] ?? article.thumb,
+		description: article.newsMemo ?? '',
+		commentcount: article.commentCount,
+		postdate: article.postDate,
+		orderTime: Date.parse(article.orderTime ?? article.postDate ?? '') || 0,
+		isAd: url?.includes('lapin') || tags.includes('广告'),
+		isVideo: tags.includes('视频'),
+		article: feedType == 10000 && !isTopic ? article : undefined
+	};
+}
+
+type FeedNews = NonNullable<ReturnType<typeof feedNews>>;
+
+function cacheArticle(articles: Map<string, FeedArticle>, article?: FeedArticle) {
+	if (article && typeof article.content == 'string' && article.content.trim() && !/<script\b/i.test(article.content)
+		&& article.postDate && article.sourceName && article.author && article.editor)
+		articles.set(String(article.id), article);
+}
+
+async function getArticle(id: string): Promise<FeedArticle | undefined> {
+	if (!/^\d+$/.test(id))
+		return;
+	const res = await getJSON(`https://napi.ithome.com/api/news/getdetail/${encodeURIComponent(id)}`);
+	if (res.ok && res.body?.success && String(res.body.data?.id) === id)
+		return res.body.data;
+}
+
 class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 	update = new vscode.EventEmitter<Ith2omeItem | undefined | null | void>(); // 用于触发刷新，传入条目时只刷新该条目
 	readonly onDidChangeTreeData = this.update.event;
@@ -689,62 +755,72 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 	idSet: Set<string> = new Set(); // 文章 ID 集合
 	notifyKeys: Set<string> = new Set(); // 上次首屏刷新时的内容键，用于判定本次新出现的条目
 	notifyReady: boolean = false; // 首次刷新只记基线，不提醒
-	readOrder: number = 0; // 上次手动刷新时首屏最新的 orderdate，用于统计未读数
+	readOrder: number = 0; // 上次手动刷新时首屏最新的 orderTime，用于统计未读数
 	refreshTimer: NodeJS.Timeout | undefined; // 自动刷新计时器
 	private pendingRequest?: ReturnType<typeof getJSON>; // 首屏刷新会替换在途请求，翻页只允许一次
+	readonly articles = new Map<string, FeedArticle>();
 
 	constructor() {
 		this.refresh();
 	}
-	refresh(refreshType: number = 0) { // 0 为手动刷新，1 为自动刷新，其余为加载更多的时间戳
-		const isFirstPage = refreshType < 2;
+	refresh(refreshType: 0 | 1 | string = 0) { // 0 为手动刷新，1 为自动刷新，字符串为加载更多的 stamp
+		const isFirstPage = typeof refreshType != 'string';
 		if (!isFirstPage && (this.pendingRequest || this.list.at(-1)?.command?.arguments?.[0] !== refreshType))
 			return; // 忽略重复点击和旧列表的翻页命令
 		if (this.refreshTimer)
 			clearTimeout(this.refreshTimer); // 清除下一次自动刷新计时器
-		const request = getJSON(isFirstPage ? 'https://api.ithome.com/json/newslist/news' : 'https://m.ithome.com/api/news/newslistpageget?ot=' + refreshType);
+		const request = getJSON(isFirstPage ? LATEST_FEED_URL : LATEST_FEED_URL + '/' + encodeURIComponent(refreshType));
 		this.pendingRequest = request;
 		request.catch(() => undefined).then(res => {
 			if (request !== this.pendingRequest)
 				return; // 刷新后才返回的旧请求
 			this.pendingRequest = undefined;
-			const newsList = isFirstPage ? res?.body?.newslist : res?.body?.Result;
-			if (!res?.ok || !Array.isArray(newsList) || (isFirstPage && !Array.isArray(res.body.toplist)))
+			const data = res?.body?.data;
+			if (!res?.ok || !res.body?.success || !Array.isArray(data?.list))
 				return; // 保留原列表和翻页入口，允许重试
+			const topList: FeedNews[] = [];
+			const newsList: FeedNews[] = [];
+			for (const item of data.list) {
+				if (!item?.feedContent || ![10000, 10001, 10003].includes(item.feedType)) // 文章、专题、置顶
+					continue;
+				const news = feedNews(item.feedType, item.feedContent);
+				if (news)
+					(item.feedType == 10003 ? topList : newsList).push(news);
+			}
 			if (isFirstPage) {
 				this.list = []; // 清除项目列表
 				this.idSet.clear();
+				this.articles.clear();
 				if (lastReadId == 0 || refreshType == 0) // 仅在初始化和手动刷新时更新最后阅读标记
 					lastReadId = latestNewsId;
 				else if (lastReadId < 0) // lastReadId < 0 表示最后阅读标记已插入，刷新时需设为正
 					lastReadId = -lastReadId;
 				let unreadCount = 0; // 上次手动刷新之后新出现的条目数
-				let newestOrder = 0; // 本次首屏最新的 orderdate
-				let topList = res.body.toplist;
+				let newestOrder = 0; // 本次首屏最新的 orderTime
 				for (let top of topList)
-					if (show(top.title, false) && !this.idSet.has(contentKey(top))) {
+					if (show(top.title, top.isAd) && !this.idSet.has(contentKey(top))) {
 						this.idSet.add(contentKey(top));
 						this.list.push(this.itemFormat(top, 'pinned'));
-						let orderTime = new Date(top.orderdate).getTime() || 0;
+						let orderTime = top.orderTime;
 						newestOrder = Math.max(newestOrder, orderTime);
 						if (refreshType != 0 && orderTime > this.readOrder)
 							unreadCount++;
 					}
 				let keys = new Set<string>(); // 本次首屏刷新的内容键
 				for (const [i, news] of newsList.entries()) {
-					let orderTime = new Date(news.orderdate).getTime();
+					let orderTime = news.orderTime;
 					newestOrder = Math.max(newestOrder, orderTime);
 					latestNewsId = Math.max(latestNewsId, orderTime);
-					if (orderTime <= lastReadId) {
+					if (orderTime && orderTime <= lastReadId) {
 						if (i != 0)
 							this.list.push(LAST_READ);
 						lastReadId = -lastReadId;
 					}
 					keys.add(contentKey(news));
-					if (show(news.title, news.aid) && !this.idSet.has(contentKey(news))) {
+					if (show(news.title, news.isAd) && !this.idSet.has(contentKey(news))) {
 						this.idSet.add(contentKey(news));
-						this.list.push(this.itemFormat(news, news.aid ? 'tag' : (news.v == '100' ? 'device-camera-video' : 'preview')));
-						if (refreshType == 1 && keyWordsPush && this.notifyReady && !this.notifyKeys.has(contentKey(news)) && highlight(news.title).length > 0) // 仅自动刷新时提醒新出现且命中关键词的条目
+						this.list.push(this.itemFormat(news));
+						if (refreshType == 1 && news.article && keyWordsPush && this.notifyReady && !this.notifyKeys.has(contentKey(news)) && highlight(news.title).length > 0) // 仅自动刷新时提醒新出现且命中关键词的文章
 							notifyNews(news);
 						if (refreshType != 0 && orderTime > this.readOrder)
 							unreadCount++;
@@ -758,21 +834,22 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 			} else { // 加载更多数据
 				this.list.pop();
 				for (let news of newsList) {
-					if (lastReadId > 0 && new Date(news.orderdate).getTime() <= lastReadId) {
+					if (news.orderTime && lastReadId > 0 && news.orderTime <= lastReadId) {
 						this.list.push(LAST_READ);
 						lastReadId = -lastReadId;
 					}
-					if (show(news.title, news.url.search('lapin') != -1) && !this.idSet.has(contentKey(news))) {
+					if (show(news.title, news.isAd) && !this.idSet.has(contentKey(news))) {
 						this.idSet.add(contentKey(news));
-						this.list.push(this.itemFormat(news, news.url.search('lapin') != -1 ? 'tag' : (news.v == '100' ? 'device-camera-video' : 'preview')));
+						this.list.push(this.itemFormat(news));
 					}
 				}
 			}
-			if (newsList.length)
+			const stamp = data.stamp || data.pageStamp;
+			if (data.list.length && data.hasMore && typeof stamp == 'string' && stamp && stamp !== refreshType)
 				this.list.push({
 					label: '加载更多数据',
 					iconPath: new vscode.ThemeIcon('eye'),
-					command: { title: '加载更多数据', command: 'ith2ome.latestRefresh', arguments: [new Date(newsList.at(-1).orderdate).getTime()] }
+					command: { title: '加载更多数据', command: 'ith2ome.latestRefresh', arguments: [stamp] }
 				});
 			this.update.fire();
 		});
@@ -781,8 +858,9 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 				refreshConfig().then(() => this.refresh(1), () => this.refresh(1));
 			}, autoRefresh * 1000); // 设置自动刷新时间
 	}
-	itemFormat(news: any, icon: string): Ith2omeItem { // 专题条目作为可展开父节点，不再点击打开页面，但仍保留复制与浏览器按钮
+	itemFormat(news: FeedNews, icon = news.isAd ? 'tag' : (news.isVideo ? 'device-camera-video' : 'preview')): Ith2omeItem { // 专题条目作为可展开父节点，不再点击打开页面，但仍保留复制与浏览器按钮
 		let item = newsFormat(news, icon);
+		cacheArticle(this.articles, news.article);
 		let slug = specialTopicSlug(news.url);
 		if (slug) {
 			item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
@@ -833,35 +911,137 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 }
 
 
+const HOT_TYPES = {
+	read: { id: 1, label: '阅读榜' },
+	discuss: { id: 2, label: '热议榜' },
+	score: { id: 3, label: '打分榜' }
+} as const;
+type HotType = keyof typeof HOT_TYPES;
+const HOT_PERIODS = new Map([
+	['HotNewsDaily', '日榜'],
+	['HotNewsWeekly', '周榜'],
+	['HotNewsMonthly', '月榜']
+]);
+
 class HotProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 热榜
 	update = new vscode.EventEmitter<void>(); // 用于触发刷新
 	readonly onDidChangeTreeData = this.update.event;
 	list: Ith2omeItem[] = []; // 项目列表
+	articles = new Map<string, FeedArticle>();
 	refreshTimer: NodeJS.Timeout | undefined; // 自动刷新计时器
+	private pendingRequest?: ReturnType<typeof getJSON>;
 
-	constructor() {
+	constructor(private type: HotType) {
 		this.refresh();
 	}
-	refresh() {
+	refresh(type = this.type) {
 		if (this.refreshTimer)
 			clearTimeout(this.refreshTimer); // 清除下一次自动刷新计时器
-		this.list = []; // 清除项目列表
-		getJSON('https://api.ithome.com/json/newslist/rank').then(res => {
-			let rankList = res.body['channel' + PERIOD_DICT[period] + 'rank'];
-			for (let rank of rankList)
-				this.list.push(newsFormat(rank, 'flame'));
+		const request = getJSON('https://napi.ithome.com/api/news/gethotbang/' + HOT_TYPES[type].id);
+		this.pendingRequest = request;
+		request.catch(() => undefined).then(res => {
+			if (request !== this.pendingRequest)
+				return; // 忽略切换榜单后才返回的结果
+			this.pendingRequest = undefined;
+			const list = res?.body?.data?.list;
+			if (!res?.ok || !res.body?.success || !Array.isArray(list))
+				return;
+			const groups = new Map<string, Ith2omeItem>();
+			const articles = new Map<string, FeedArticle>();
+			const ids = new Set<string>();
+			let group: Ith2omeItem | undefined;
+			for (const feed of list) {
+				const data = feed?.feedContent;
+				if (feed?.feedType == 10015) { // 每个分组后紧跟该榜单的文章
+					const anchor = data?.anchor;
+					const label = HOT_PERIODS.get(anchor);
+					group = undefined;
+					if (!label)
+						continue;
+					group = groups.get(anchor) ?? {
+						label,
+						description: HOT_TYPES[type].label,
+						id: 'hot-' + anchor,
+						collapsibleState: anchor == 'HotNewsDaily' ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed,
+						children: []
+					};
+					groups.set(anchor, group);
+					continue;
+				}
+				if (feed?.feedType != 10011 || !data?.newsData || !group)
+					continue;
+				const article: FeedArticle = data.newsData;
+				const news = feedNews(10000, article);
+				if (!news)
+					continue;
+				const id = group.id + '-' + contentKey(news); // 同一篇文章可以同时上日榜、周榜和月榜
+				if (ids.has(id))
+					continue;
+				ids.add(id);
+				const item = newsFormat(news, 'flame');
+				item.id = id;
+				if (type == 'score' && Array.isArray(article.smallTags))
+					item.description = article.smallTags.find(tag => tag?.tagType == 1)?.text ?? item.description;
+				group.children!.push(item);
+				cacheArticle(articles, news.article);
+			}
+			this.type = type;
+			this.list = [...groups.values()];
+			this.articles = articles;
 			this.update.fire();
 		});
 		this.refreshTimer = setTimeout(() => { this.refresh(); }, 86400000); // 设置自动刷新时间
 	}
 	getChildren(element?: Ith2omeItem): vscode.TreeItem[] { // 获取项目列表
-		if (element)
-			return [];
-		return this.list;
+		return element ? element.children ?? [] : this.list;
 	}
 	getTreeItem(element: Ith2omeItem): vscode.TreeItem { // 获取项目
 		return element;
 	}
+}
+
+interface HotComment {
+	news: { id: number, title: string, link: string };
+	comment: CommentJSON;
+}
+
+function hotCommentItem({ news, comment }: HotComment): Ith2omeItem {
+	const time = new Date(comment.postTime).toLocaleString('zh-CN');
+	const user = [comment.userInfo?.userNick, comment.userInfo?.level != null ? `Lv.${comment.userInfo.level}` : '', comment.city].filter(Boolean).join('｜');
+	const device = comment.deviceTailModel;
+	const userInfo = [user, device?.name || comment.tail, ...(device?.extraTails ?? []).map(tail => tail.name)].filter(Boolean).join('｜');
+	const reply = comment.replyUserInfo?.userNick ? `回复 @${comment.replyUserInfo.userNick}：` : '';
+	const pictures = comment.pictures ?? [];
+	const text = reply + (comment.elements ?? [])
+		.filter(element => !pictures.length || element.content != '[图片]') // 接口为每张附件单独添加占位符
+		.map(element => element.content).join('');
+	const label = text.replace(/[\r\n]+/g, ' ').trim() || comment.userInfo?.userNick || news.title;
+	const tooltip = new vscode.MarkdownString();
+	for (const line of text.split(/[\r\n]+/)) {
+		if (line.trim())
+			tooltip.appendMarkdown('*').appendText(line.trim()).appendMarkdown('*\n\n');
+	}
+	if (previewImageWidth > 0) {
+		for (const picture of pictures) {
+			const src = picture.thumbSrc || picture.src;
+			if (src?.startsWith('https://'))
+				tooltip.appendMarkdown(`![评论图片](${encodeURI(src).replaceAll(')', '%29')}|width=${previewImageWidth})\n\n`);
+		}
+	}
+	tooltip.appendText(`支持 ${comment.support}｜反对 ${comment.against}`);
+	tooltip.appendMarkdown('\n\n**').appendText(news.title).appendMarkdown('**\n\n');
+	tooltip.appendMarkdown(`*${time}*\n\n`).appendText(userInfo);
+	return {
+		label: (showThumbs ? `${comment.support} | ` : '') + label,
+		contextValue: 'ith2ome.article',
+		iconPath: new vscode.ThemeIcon('thumbsup'),
+		id: 'comment' + comment.id,
+		description: time,
+		resourceUri: linkCheck(news.link?.startsWith('https://') ? news.link : articleUrl(String(news.id))),
+		tooltip,
+		command: { title: '查看内容', command: 'ith2ome.showContent', arguments: [news.title, String(news.id)] },
+		shareInfo: (text ? text + '\n\n' : '') + `标题：${news.title}\n时间：${time}\n用户：${user}\n`
+	};
 }
 
 class CommentProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 热评
@@ -869,6 +1049,7 @@ class CommentProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 热�
 	readonly onDidChangeTreeData = this.update.event;
 	list: Ith2omeItem[] = []; // 项目列表
 	refreshTimer: NodeJS.Timeout | undefined; // 自动刷新计时器
+	private pendingRequest?: ReturnType<typeof getJSON>;
 
 	constructor() {
 		this.refresh();
@@ -876,25 +1057,26 @@ class CommentProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 热�
 	refresh() {
 		if (this.refreshTimer)
 			clearTimeout(this.refreshTimer); // 清除下一次自动刷新计时器
-		this.list = []; // 清除项目列表
-		getJSON('https://cmt.ithome.com/api/comment/hotcommentlist/').then(res => {
-			let commentList = res.body.content.commentlist;
-			for (let comment of commentList) {
-				let time = new Date(comment.Comment.T).toLocaleString('zh-CN');
-				let locLength = comment.Comment.Y.length;
-				let user = comment.Comment.N + (locLength > 6 ? ` @ ${comment.Comment.Y.substring(4, locLength - 2)}` : '');
-				this.list.push({
-					label: (showThumbs ? `${comment.Comment.S} | ` : '') + comment.Comment.C.replace(RegExp('[\n]+', 'g'), ' '),
-					contextValue: 'ith2ome.article',
-					iconPath: new vscode.ThemeIcon('thumbsup'),
-					id: 'comment' + comment.Comment.Ci,
-					description: time,
-					resourceUri: linkCheck(comment.News.NewsLink),
-					tooltip: new vscode.MarkdownString(`*${comment.Comment.C.replace(RegExp('[\n]+', 'g'), '*\n\n*')}*\n\n**${comment.News.NewsTitle}**\n\n*${time}*\n\n${user}`),
-					command: { title: '查看内容', command: 'ith2ome.showContent', arguments: [comment.News.NewsTitle, comment.News.NewsId] },
-					shareInfo: `${comment.Comment.C}\n\n标题：${comment.News.NewsTitle}\n时间：${time}\n用户：${user}\n`
-				});
+		const request = getJSON('https://cmt.ithome.com/apiv2/comment/hotcommentfeed?aaa=1');
+		this.pendingRequest = request;
+		request.catch(() => undefined).then(res => {
+			if (request !== this.pendingRequest)
+				return;
+			this.pendingRequest = undefined;
+			if (!res?.ok || !res.body?.success || !Array.isArray(res.body.data))
+				return;
+			const items: Ith2omeItem[] = [];
+			const ids = new Set<number>();
+			for (const feed of res.body.data) {
+				if (feed?.feedType != 10012)
+					continue;
+				const model: HotComment = feed.feedContent?.commentWithNewsModel;
+				if (!model?.news?.id || !model.comment?.id || ids.has(model.comment.id))
+					continue;
+				ids.add(model.comment.id);
+				items.push(hotCommentItem(model));
 			}
+			this.list = items;
 			this.update.fire();
 		});
 		this.refreshTimer = setTimeout(() => { this.refresh(); }, 86400000); // 设置自动刷新时间
@@ -1023,13 +1205,14 @@ export async function activate(context: vscode.ExtensionContext) {
 	extensionPath = context.extensionPath;
 	extensionContext = context;
 	await refreshConfig();
-	period = <number>config.get('defaultPeriod'); // 仅在启动时从设置中读取
+	const hotType = config.get<HotType>('defaultHotType', 'read'); // 仅在启动时读取，刷新时保留用户手动选择的榜单
 	let account = new AccountProvider();
 	let search = new SearchProvider();
 	let latest = new LatestProvider();
-	let hot = new HotProvider();
+	let hot = new HotProvider(Object.hasOwn(HOT_TYPES, hotType) ? hotType : 'read');
 	let comment = new CommentProvider();
 	let calendar = new CalendarProvider();
+	let failedArticle: { title: string, id: string } | undefined;
 	vscode.window.registerTreeDataProvider('ith2ome.account', account);
 	vscode.window.registerTreeDataProvider('ith2ome.search', search);
 	latestTreeView = vscode.window.createTreeView('ith2ome.latest', { treeDataProvider: latest }); // 需要视图句柄才能显示未读徽标
@@ -1062,6 +1245,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		}),
 		vscode.commands.registerCommand('ith2ome.showContent', (title: string, id: string) => { // 显示新闻内容
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
+			failedArticle = undefined;
 			if (panel) { // 若标签页已存在
 				panel.reveal(vscode.window.activeTextEditor ? vscode.window.activeTextEditor.viewColumn : undefined);
 				panel.title = titleFormat(title);
@@ -1073,6 +1257,10 @@ export async function activate(context: vscode.ExtensionContext) {
 						switch (message.command) {
 							case 'showContent': // 打开之家文章
 								vscode.commands.executeCommand('ith2ome.showContent', message.title, message.id);
+								break;
+							case 'retryContent':
+								if (message.session === contentSession && failedArticle)
+									vscode.commands.executeCommand('ith2ome.showContent', failedArticle.title, failedArticle.id);
 								break;
 							case 'voteArticle': // 文章投票
 								voteArticle(panel!, message.id, message.type, message.grade, message.support, message.against);
@@ -1094,17 +1282,30 @@ export async function activate(context: vscode.ExtensionContext) {
 					undefined,
 					context.subscriptions
 				);
-				panel.onDidDispose(() => { panel = undefined; ++contentSession; }, null, context.subscriptions); // 关闭面板后作废在途请求
+				panel.onDidDispose(() => { panel = undefined; failedArticle = undefined; ++contentSession; }, null, context.subscriptions); // 关闭面板后作废在途请求
 			}
-			getJSON(`https://api.ithome.com/json/newscontent/${id}`).then(resNews => { // 获取新闻内容
+			const articleId = String(id);
+			const cached = latest.articles.get(articleId) ?? hot.articles.get(articleId);
+			if (!cached)
+				panel.webview.html = '<p role="status">文章加载中……</p>';
+			const request = cached ? Promise.resolve(cached) : getArticle(articleId);
+			request.catch(() => undefined).then(article => { // 获取新闻内容
 				if (session != contentSession) // 已切换到其它内容
 					return;
-				panel!.title = titleFormat(resNews.body.title);
-				let iframeList = resNews.body.detail.match(RegExp('<iframe[^>]*>[\\s\\S]*?</iframe>', 'g')) ?? []; // 匹配所有 iframe
+				if (typeof article?.title != 'string' || !article.title || typeof article.content != 'string' || !article.content.trim()) {
+					failedArticle = { title, id: articleId };
+					panel!.webview.html = `<p role="alert">文章加载失败。</p>
+						<button type="button" style="cursor:pointer;color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:none;padding:5px 12px"
+							onclick="this.disabled=true;acquireVsCodeApi().postMessage({command:'retryContent',session:${session}})">点击重试</button>`;
+					return;
+				}
+				panel!.title = titleFormat(article.title);
+				let content = article.content.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ''); // 跳过网页脚本，保留缓存中的原始 HTML
+				let iframeList = content.match(RegExp('<iframe[^>]*>[\\s\\S]*?</iframe>', 'g')) ?? []; // 匹配所有 iframe
 				for (let iframe of iframeList) {
 					let BVID = iframe.match(RegExp('(?<=bvid=)[0-9a-z]+', 'i'));
 					if (BVID) {
-						resNews.body.detail = resNews.body.detail.replace(iframe, '<div id="' + BVID + '" align="center"><h4><a href="https://www.bilibili.com/video/' + BVID + '">哔哩哔哩视频：信息加载中</a></h4></div>');
+						content = content.replace(iframe, '<div id="' + BVID + '" align="center"><h4><a href="https://www.bilibili.com/video/' + BVID + '">哔哩哔哩视频：信息加载中</a></h4></div>');
 						getJSON('https://api.bilibili.com/x/web-interface/view?bvid=' + BVID).then(resBiliVideo => { // 加载B站视频信息
 							if (session != contentSession) // 已切换到其它内容
 								return;
@@ -1115,21 +1316,27 @@ export async function activate(context: vscode.ExtensionContext) {
 						let miaopaiHref = iframe.match(RegExp('(?<=src=")https://v\\.miaopai\\.com[^"]*'))?.[0];
 						let miaopaiScid = miaopaiHref ? miaopaiHref.match(RegExp('(?<=scid=).*'))?.[0] : undefined;
 						if (miaopaiHref && miaopaiScid)
-							resNews.body.detail = resNews.body.detail.replace(iframe, `<div align="center" style="border:solid#FCEA4F"><h4><a href="${miaopaiHref}">秒拍视频</a></h4>` + (videoWidth > 0 ? `<video controls="controls" style="max-width:100%;width:${videoWidth}px" poster="http://imgaliyuncdn.miaopai.com/stream/${miaopaiScid}_m.jpg" src="https://gslb.miaopai.com/stream/${miaopaiScid}.mp4"></video>` : '#视频已屏蔽#') + '</div>'); // 替换秒拍视频信息
+							content = content.replace(iframe, `<div align="center" style="border:solid#FCEA4F"><h4><a href="${miaopaiHref}">秒拍视频</a></h4>` + (videoWidth > 0 ? `<video controls="controls" style="max-width:100%;width:${videoWidth}px" poster="http://imgaliyuncdn.miaopai.com/stream/${miaopaiScid}_m.jpg" src="https://gslb.miaopai.com/stream/${miaopaiScid}.mp4"></video>` : '#视频已屏蔽#') + '</div>'); // 替换秒拍视频信息
 					}
 				}
-				let weiboVideoList = resNews.body.detail.match(RegExp('<a[^>]*class="ithome_super_player"[^>]*>[\\s\\S]*?</a>', 'g')) ?? []; // 匹配微博视频
+				let weiboVideoList = content.match(RegExp('<a[^>]*class="ithome_super_player"[^>]*>[\\s\\S]*?</a>', 'g')) ?? []; // 匹配微博视频
 				for (let weiboVideo of weiboVideoList) {
 					let weiboHref = weiboVideo.match(RegExp('(?<=href=").*?(?=")'))?.[0];
 					let weiboPic = weiboVideo.match(RegExp('(?<=<img src=").*?(?=")'))?.[0];
 					if (weiboHref)
-						resNews.body.detail = resNews.body.detail.replace(weiboVideo, '<div align="center" style="border:solid#D13A34"><h4><a href="' + weiboHref + '">微博视频</a></h4>' + (weiboPic && imageWidth > 0 ? `<img src="${weiboPic}" alt="微博视频封面"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-zoom\')"/>' : '/>') : '') + '</div>');
+						content = content.replace(weiboVideo, '<div align="center" style="border:solid#D13A34"><h4><a href="' + weiboHref + '">微博视频</a></h4>' + (weiboPic && imageWidth > 0 ? `<img src="${weiboPic}" alt="微博视频封面"` + (imageScaleMethod == 2 ? ' onclick="this.classList.toggle(\'img-zoom\')"/>' : '/>') : '') + '</div>');
 				}
-				resNews.body.detail = linkFormat(resNews.body.detail); // 匹配之家文章链接
+				content = linkFormat(content); // 匹配之家文章链接
 				if (hideAdTips)
-					resNews.body.detail = resNews.body.detail.replace(RegExp('<p class="ad-tips"[\\S]+</p>'), '');
+					content = content.replace(/<p class="ad-tips"[^>]*>[\s\S]*?<\/p>/g, '');
+				const isGrayscale = ((article.flag ?? 0) & NEWS_FLAG_GRAYSCALE) !== 0;
+				const byline = [
+					article.sourceName && `新闻源：${article.sourceName}${article.author ? `（${article.author}）` : ''}`,
+					article.editor && `责编：${article.editor}`
+				].filter(Boolean).join('｜');
+				const publishedAt = article.postDate || article.orderTime;
 				panel!.webview.html = '<head><style>'
-					+ (resNews.body.btheme ? 'body{filter:grayscale(100%)}' : '') // 是否灰度
+					+ (isGrayscale ? 'html{filter:grayscale(100%)}' : '') // 是否灰度
 					+ (imageWidth > 0 ? `img{width:${imageWidth}px;transition:0.5s}` + (imageScaleMethod < 2 && imageScale != 1.0 ? `img:${imageScaleMethodWord}{transform:scale(${imageScale})}` : '') : '') // 正文图片宽度、缩放
 					+ `img.img-zoom{transform:scale(${imageScale})}` // 正文图片缩放
 					+ (commentImageWidth > 0 ? `img.comment{width:${commentImageWidth}px}` + (imageScaleMethod < 2 && commentImageScale != 1.0 ? `img.comment:${imageScaleMethodWord}{transform:scale(${commentImageScale})}` : '') : '') // 评论图片宽度、缩放
@@ -1211,11 +1418,11 @@ export async function activate(context: vscode.ExtensionContext) {
 						}
 					});
 					window.addEventListener("DOMContentLoaded", autoLoadComments);window.addEventListener("scroll", autoLoadComments);`
-					+ `</script></head><h1>${resNews.body.title}</h1>` // 标题
-					+ `<h3>新闻源：${resNews.body.newssource}（${resNews.body.newsauthor}）｜责编：${resNews.body.z}</h3>` // 新闻源、责编
-					+ `<h4>${new Date(resNews.body.postdate).toLocaleString('zh-CN')}</h4>` // 发布时间
+					+ `</script></head><h1>${article.title}</h1>` // 标题
+					+ (byline ? `<h3>${byline}</h3>` : '') // 新闻源、责编
+					+ (publishedAt ? `<h4>${new Date(publishedAt).toLocaleString('zh-CN')}</h4>` : '') // 发布时间
 					+ '<div style="position:sticky;top:0px"><a id="scroll-to-top" onclick="window.scrollTo({top:0,behavior:\'smooth\'});" aria-label="回到顶部"><img style="transform:none" src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPCEtLSBHZW5lcmF0b3I6IEFkb2JlIElsbHVzdHJhdG9yIDE5LjIuMCwgU1ZHIEV4cG9ydCBQbHVnLUluIC4gU1ZHIFZlcnNpb246IDYuMDAgQnVpbGQgMCkgIC0tPgo8c3ZnIHZlcnNpb249IjEuMSIgaWQ9IkxheWVyXzEiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHg9IjBweCIgeT0iMHB4IgoJIHZpZXdCb3g9IjAgMCAxNiAxNiIgc3R5bGU9ImVuYWJsZS1iYWNrZ3JvdW5kOm5ldyAwIDAgMTYgMTY7IiB4bWw6c3BhY2U9InByZXNlcnZlIj4KPHN0eWxlIHR5cGU9InRleHQvY3NzIj4KCS5zdDB7ZmlsbDojRkZGRkZGO30KCS5zdDF7ZmlsbDpub25lO30KPC9zdHlsZT4KPHRpdGxlPnVwY2hldnJvbjwvdGl0bGU+CjxwYXRoIGNsYXNzPSJzdDAiIGQ9Ik04LDUuMWwtNy4zLDcuM0wwLDExLjZsOC04bDgsOGwtMC43LDAuN0w4LDUuMXoiLz4KPHJlY3QgY2xhc3M9InN0MSIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ii8+Cjwvc3ZnPgo=" width="16" height="16"></a></div>' // 回到顶部按钮
-					+ `${imageWidth <= 0 ? resNews.body.detail.replace(RegExp('<img[\\s\\S]*?>', 'g'), '#图片已屏蔽#') : (imageScaleMethod == 2 ? resNews.body.detail.replace(RegExp('<img ', 'g'), '<img onclick="this.classList.toggle(\'img-zoom\')"') : resNews.body.detail)}`; // 图片屏蔽/添加缩放命令
+					+ `${imageWidth <= 0 ? content.replace(RegExp('<img[\\s\\S]*?>', 'g'), '#图片已屏蔽#') : (imageScaleMethod == 2 ? content.replace(RegExp('<img ', 'g'), '<img onclick="this.classList.toggle(\'img-zoom\')"') : content)}`; // 图片屏蔽/添加缩放命令
 				panel!.webview.html += '<div id="grade">文章质量得分加载中</div>'
 				getJSON(`https://dyn.ithome.com/api/newsgrade/get?newsID=${id}` + (userId != -1 ? `&userID=${userId}` : '')).then(resGrade => {
 					if (session != contentSession) // 已切换到其它内容
@@ -1267,11 +1474,9 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('ith2ome.searchClear', () => { // 清空全部搜索
 			search.clear();
 		}),
-		vscode.commands.registerCommand('ith2ome.latestRefresh', (refreshType: number) => { // 刷新“最新”
+		vscode.commands.registerCommand('ith2ome.latestRefresh', (refreshType: unknown) => { // 刷新“最新”
 			refreshConfig();
-			if (typeof refreshType != 'number')
-				refreshType = 0; // 有时 VS Code 会返回一个 ith2omeItem，原因不明
-			latest.refresh(refreshType);
+			latest.refresh(typeof refreshType == 'string' || refreshType === 1 ? refreshType : 0);
 		}),
 		vscode.commands.registerCommand('ith2ome.loadTopic', (element: Ith2omeItem) => { // 加载专题子文章，仅供树内使用
 			element.topicPromise = undefined;
@@ -1281,24 +1486,11 @@ export async function activate(context: vscode.ExtensionContext) {
 			refreshConfig();
 			hot.refresh();
 		}),
-		vscode.commands.registerCommand('ith2ome.daily', () => { // “热榜”切换为日榜
-			period = 0;
-			hot.refresh();
-		}),
-		vscode.commands.registerCommand('ith2ome.weekly', () => { // “热榜”切换为周榜
-			period = 1;
-			hot.refresh();
-		}),
-		vscode.commands.registerCommand('ith2ome.comment', () => { // “热榜”切换为热评
-			period = 2;
-			hot.refresh();
-		}),
-		vscode.commands.registerCommand('ith2ome.monthly', () => { // “热榜”切换为月榜
-			period = 3;
-			hot.refresh();
-		}),
-		vscode.commands.registerCommand('ith2ome.commentRefresh', () => {  // 刷新“热评”
-			refreshConfig();
+		vscode.commands.registerCommand('ith2ome.hotRead', () => hot.refresh('read')),
+		vscode.commands.registerCommand('ith2ome.hotDiscuss', () => hot.refresh('discuss')),
+		vscode.commands.registerCommand('ith2ome.hotScore', () => hot.refresh('score')),
+		vscode.commands.registerCommand('ith2ome.commentRefresh', async () => {  // 刷新“热评”
+			await refreshConfig();
 			comment.refresh();
 		}),
 		vscode.commands.registerCommand('ith2ome.calendarRefresh', (loadMore: boolean) => { // 刷新“日历”，手动刷新回到今天

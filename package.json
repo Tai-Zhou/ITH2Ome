@@ -126,20 +126,19 @@
 				"icon": "$(refresh)"
 			},
 			{
-				"command": "ith2ome.daily",
-				"title": "日榜"
+				"command": "ith2ome.hotRead",
+				"title": "阅读榜",
+				"icon": "$(eye)"
 			},
 			{
-				"command": "ith2ome.weekly",
-				"title": "周榜"
+				"command": "ith2ome.hotDiscuss",
+				"title": "热议榜",
+				"icon": "$(comment-discussion)"
 			},
 			{
-				"command": "ith2ome.comment",
-				"title": "热评"
-			},
-			{
-				"command": "ith2ome.monthly",
-				"title": "月榜"
+				"command": "ith2ome.hotScore",
+				"title": "打分榜",
+				"icon": "$(star-empty)"
 			},
 			{
 				"command": "ith2ome.hotRefresh",
@@ -205,29 +204,24 @@
 					"group": "navigation"
 				},
 				{
-					"command": "ith2ome.daily",
+					"command": "ith2ome.hotRead",
 					"when": "view == ith2ome.hot",
 					"group": "navigation@0"
 				},
 				{
-					"command": "ith2ome.weekly",
+					"command": "ith2ome.hotDiscuss",
 					"when": "view == ith2ome.hot",
 					"group": "navigation@1"
 				},
 				{
-					"command": "ith2ome.comment",
+					"command": "ith2ome.hotScore",
 					"when": "view == ith2ome.hot",
 					"group": "navigation@2"
 				},
 				{
-					"command": "ith2ome.monthly",
-					"when": "view == ith2ome.hot",
-					"group": "navigation@3"
-				},
-				{
 					"command": "ith2ome.hotRefresh",
 					"when": "view == ith2ome.hot",
-					"group": "navigation@4"
+					"group": "navigation@3"
 				},
 				{
 					"command": "ith2ome.commentRefresh",
@@ -299,7 +293,7 @@
 				"ith2ome.previewImageWidth": {
 					"type": "integer",
 					"default": 240,
-					"description": "预览内容时显示图片最大像素宽度，设置为 0 时不显示图片。"
+					"description": "悬浮预览文章和热评时的缩略图宽度（像素），设置为 0 时不显示图片。"
 				},
 				"ith2ome.titleLength": {
 					"type": "integer",
@@ -344,7 +338,7 @@
 				"ith2ome.commentImageWidth": {
 					"type": "integer",
 					"default": 320,
-					"description": "查看评论时显示评论图片最大像素宽度，设置为 0 时不显示图片。"
+					"description": "文章底部评论区的图片宽度（像素），设置为 0 时不显示图片。"
 				},
 				"ith2ome.commentImageScale": {
 					"type": "number",
@@ -394,10 +388,12 @@
 					],
 					"description": "屏蔽词列表，标题含有屏蔽词时将不显示在“最新”列表内。"
 				},
-				"ith2ome.defaultPeriod": {
-					"type": "integer",
-					"default": 0,
-					"description": "“热榜”默认榜单，设置为 0 时默认显示日榜，1 为周榜，2 为热评，3 为月榜。"
+				"ith2ome.defaultHotType": {
+					"type": "string",
+					"enum": ["read", "discuss", "score"],
+					"enumItemLabels": ["阅读榜", "热议榜", "打分榜"],
+					"default": "read",
+					"description": "“热榜”启动时显示的榜单类型，默认展开日榜。"
 				},
 				"ith2ome.showThumbs": {
 					"type": "boolean",
