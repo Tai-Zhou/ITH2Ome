@@ -150,7 +150,7 @@ async function getText(url: string): Promise<{ ok: boolean, text: string }> { //
 async function refreshConfig() { // 刷新设置，仅在手动刷新时运行
 	config = vscode.workspace.getConfiguration('ith2ome');
 	userHash = await extensionContext.secrets.get('account') ?? '';
-	previewImageWidth = <number>config.get('previewImageWidth');
+	previewImageWidth = Number(config.get('previewImageWidth'));
 	titleLength = Math.max(<number>config.get('titleLength'), 0);
 	imageWidth = Number(config.get('imageWidth'));
 	imageScale = Number(config.get('imageScale'));
@@ -262,13 +262,33 @@ function eventTimeFormat(value: string): string { // 事件时刻格式化（按
 	return isNaN(date.getTime()) ? '' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+function previewImage(src: unknown, alt: '文章缩略图' | '评论图片'): string {
+	if (!Number.isSafeInteger(previewImageWidth) || previewImageWidth <= 0)
+		return '';
+	const url = httpsUrl(src);
+	if (!url)
+		return '';
+	// URL 内的括号和竖线不能参与 Markdown 链接和图片尺寸的解析。
+	const target = url.replace(/[()|[\]\\]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+	return `![${alt}](${target}|width=${previewImageWidth})`;
+}
+
 function newsFormat(news: any, icon: string): Ith2omeItem { // TreeItem 对象格式化
 	let time = news.postdate ? new Date(news.postdate).toLocaleString('zh-CN') : '';
 	let highlights = highlight(news.title);
 	let id = contentKey(news);
 	let counts = icon == 'search' || news.commentcount == undefined ? '' : `评论数：${news.commentcount}`;
-	let tooltip = new vscode.MarkdownString([`**${news.title}**`, previewImageWidth > 0 && news.image ? `<img src="${news.image}" width="${previewImageWidth}">` : '', time && `*${time}*`, news.description, counts].filter(Boolean).join('\n\n'));
-	tooltip.supportHtml = true;
+	const tooltip = new vscode.MarkdownString();
+	tooltip.appendMarkdown('**').appendText(news.title).appendMarkdown('**');
+	const image = previewImage(news.image, '文章缩略图');
+	if (image)
+		tooltip.appendMarkdown('\n\n' + image);
+	if (time)
+		tooltip.appendMarkdown('\n\n*').appendText(time).appendMarkdown('*');
+	if (news.description)
+		tooltip.appendMarkdown('\n\n').appendText(news.description);
+	if (counts)
+		tooltip.appendMarkdown('\n\n').appendText(counts);
 	return {
 		label: { highlights: highlights, label: news.title },
 		contextValue: 'ith2ome.article',
@@ -1036,16 +1056,14 @@ function hotCommentItem({ news, comment }: HotComment): Ith2omeItem {
 		if (line.trim())
 			tooltip.appendMarkdown('*').appendText(line.trim()).appendMarkdown('*\n\n');
 	}
-	if (previewImageWidth > 0) {
-		for (const picture of pictures) {
-			const src = picture.thumbSrc || picture.src;
-			if (src?.startsWith('https://'))
-				tooltip.appendMarkdown(`![评论图片](${encodeURI(src).replaceAll(')', '%29')}|width=${previewImageWidth})\n\n`);
-		}
+	for (const picture of pictures) {
+		const image = previewImage(picture.thumbSrc || picture.src, '评论图片');
+		if (image)
+			tooltip.appendMarkdown(image + '\n\n');
 	}
 	tooltip.appendText(`支持 ${comment.support}｜反对 ${comment.against}`);
 	tooltip.appendMarkdown('\n\n**').appendText(news.title).appendMarkdown('**\n\n');
-	tooltip.appendMarkdown(`*${time}*\n\n`).appendText(userInfo);
+	tooltip.appendMarkdown('*').appendText(time).appendMarkdown('*\n\n').appendText(userInfo);
 	return {
 		label: (showThumbs ? `${comment.support} | ` : '') + label,
 		contextValue: 'ith2ome.article',
@@ -1179,7 +1197,9 @@ class CalendarProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 日�
 					let time = timeText == '' ? '待定' : timeText;
 					let place = event.eventPlace ? event.eventPlace : (event.online ? '线上' : '');
 					let realTime = timeText == '' ? eventDateFormat(event.realTime, { year: 'numeric', month: 'numeric', day: 'numeric' }) : new Date(event.realTime).toLocaleString('zh-CN');
-					let tooltip = new vscode.MarkdownString(`**${event.title}**\n\n${realTime}${place != '' ? '｜' + place : ''}`);
+					const tooltip = new vscode.MarkdownString();
+					tooltip.appendMarkdown('**').appendText(event.title).appendMarkdown('**\n\n');
+					tooltip.appendText(realTime + (place ? '｜' + place : ''));
 					parent.children!.push({
 						label: time + '｜' + event.title,
 						contextValue: 'ith2ome.article',
