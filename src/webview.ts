@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 
-import type { ArticleGrade, VoteState } from './view-model';
+import type { ArticleGrade, CommentSections, CommentView, VoteState } from './view-model';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
 
+const ITHOME_EMOJI = ["爱你", "爱心", "挨揍", "暗中观察", "白鸡", "抱拳", "比心", "闭嘴", "不好惹的鸡", "不是吧", "不咋行", "不正经滑稽", "擦鼻血", "菜刀", "菜花", "超大的么么哒", "差强人意", "吃瓜", "吃惊", "呲牙笑", "大边框", "戴口罩", "大哭", "打脸", "大拇指", "弹出式摄像头", "蛋糕", "打你脸", "大眼卖萌", "对眼滑稽", "二哈", "烦", "非常惊讶", "愤怒", "佛系", "感兴趣", "给点吗", "狗头", "狗头不敢相信", "狗头斜眼", "害羞", "好的", "好的呀", "哈欠", "哈士奇", "嘿哈", "黑脸", "黑脸流汗", "红花", "坏笑", "滑稽", "滑稽鸡", "黄花", "惊讶", "囧", "拒绝", "考拉呆住", "可爱", "可爱滑稽", "酷", "苦脸", "骷髅", "苦中作乐", "蓝花", "老哥稳", "蜡烛", "流鼻血", "刘海屏", "流汗", "流汗滑稽", "路", "绿帽子", "马", "猫", "迷惑", "南", "南倒了", "念经", "你看我有在笑啊", "柠檬精", "你说啥", "牛", "哦吼", "胖次滑稽", "喷", "喷鼻血", "啤酒", "铺路", "强颜欢笑", "恰柠檬", "潜水", "庆祝", "拳头", "让我康康", "如花", "色", "胜利", "什么鬼", "手掌", "衰", "双挖孔屏", "水滴屏", "睡觉", "太阳", "摊手", "舔狗", "偷看", "吐", "托脸", "秃头", "兔子", "挖槽屏", "委屈", "委屈哭", "微笑", "握手", "我挺好的", "五瓣花", "捂脸笑哭", "相机", "小恶魔", "小黄鸡", "小鸡", "笑哭", "小拇指", "行吧行吧", "熊猫", "嘘", "药丸", "一本正经", "阴险笑", "幽灵", "右挖孔屏", "原谅他", "晕", "再见", "赞", "炸弹", "炸弹狂", "这个好这个好", "真服了", "猪", "专业团队", "左挖孔屏", "之家", "水库", "六六六", "发抖", "感谢", "期待"]; // 之家表情包
 const vscode = acquireVsCodeApi();
 const session = Number(document.body.dataset.session);
 const clickZoom = document.body.dataset.clickZoom == 'true';
@@ -111,6 +112,7 @@ document.addEventListener('click', event => {
 			send('retryContent');
 			break;
 		case 'retryComments':
+			commentsRoot?.replaceChildren(element('hr'), element('h2', '', '评论区加载中'));
 			send('retryComments');
 			break;
 		case 'moreComments':
@@ -144,26 +146,161 @@ document.addEventListener('error', event => {
 		replaceAvatar(event.target);
 }, true);
 
-function formatComments() {
-	for (const target of document.querySelectorAll<HTMLElement>('[data-vote]')) {
-		const { vote, status, support, against } = target.dataset;
-		renderCommentVote(target, { id: Number(vote), status: Number(status), support: Number(support), against: Number(against) });
-		delete target.dataset.vote;
+const commentsRoot = document.getElementById('comments');
+const images = commentsRoot?.dataset.images;
+const emojiNames = new Map(ITHOME_EMOJI.map((name, index) => [name, index]));
+
+function isHttps(value: unknown): value is string {
+	return typeof value == 'string' && URL.parse(value)?.protocol == 'https:';
+}
+
+function appendText(parent: HTMLElement, text: string) {
+	for (const token of text.split(/(\n|\[[^[\]\n]+\])/)) {
+		if (!token)
+			continue;
+		if (token == '\n') {
+			parent.append(element('br'));
+			continue;
+		}
+		const emoji = token.startsWith('[') && token.endsWith(']') ? emojiNames.get(token.slice(1, -1)) : undefined;
+		if (emoji === undefined)
+			parent.append(token);
+		else {
+			const image = element('img', 'emoji');
+			image.src = `${images}/ithomEmoji/${emoji}.svg`;
+			image.alt = token;
+			parent.append(image);
+		}
 	}
-	for (const image of document.querySelectorAll<HTMLImageElement>('img[data-fallback]'))
-		if (image.complete && !image.naturalWidth)
-			replaceAvatar(image);
-	for (const tail of document.querySelectorAll<HTMLElement>('[data-color]')) {
-		tail.style.color = tail.dataset.color!;
-		delete tail.dataset.color;
+}
+
+function commentBody(comment: CommentView) {
+	const body = element('div', comment.blur == 'content' ? 'blur' : '');
+	if (comment.reply)
+		body.append(`回复 ${comment.reply.floor} `, element('strong', '', comment.reply.name), '：');
+	for (const part of comment.parts) {
+		if (isHttps(part.href)) {
+			const link = element('a');
+			link.href = part.href;
+			appendText(link, part.text);
+			body.append(link);
+		} else
+			appendText(body, part.text);
 	}
+	if (comment.pictures.length) {
+		const pictures = element('div', 'pictures');
+		for (const src of comment.pictures) {
+			if (isHttps(src)) {
+				const picture = element('img', 'comment');
+				picture.src = src;
+				pictures.append(picture);
+			} else
+				pictures.append('#图片已屏蔽#');
+		}
+		body.append(pictures);
+	}
+	return body;
+}
+
+function commentItem(comment: CommentView, prefix: string) {
+	const item = element('li', 'comment-item');
+	const wrapper = element('div', comment.blur == 'item' ? 'blur' : '');
+	if (comment.avatar !== undefined) {
+		const avatar = element('img', 'avatar');
+		const fallback = `${images}/noavatar.png`;
+		if (isHttps(comment.avatar)) {
+			avatar.dataset.fallback = fallback;
+			avatar.src = comment.avatar;
+		} else
+			avatar.src = fallback;
+		wrapper.append(avatar);
+	}
+
+	const info = element('div', 'comment-info');
+	const name = element('strong', comment.isStaff ? 'nickname staff' : 'nickname', comment.nickname);
+	name.title = `软媒通行证数字ID：${comment.userId}`;
+	const meta = element('sup', '', `Lv.${comment.level}｜${comment.city ?? ''}`);
+	for (const device of comment.devices) {
+		const tail = element('span', '', device.name);
+		if (/^#[\da-f]{6}$/i.test(device.color))
+			tail.style.color = device.color;
+		meta.append('｜', tail);
+	}
+	if (comment.aiHint)
+		meta.append('｜' + comment.aiHint);
+	info.append(name, ' ', meta, element('div', 'floor', comment.floor));
+	info.append(comment.reference ? element('blockquote', '', comment.reference) : element('br'), commentBody(comment));
+
+	const actions = element('div');
+	if (prefix != 'hot-')
+		actions.append(element('span', 'reply-count', `回复(${comment.children.length})`));
+	const votes = element('span');
+	votes.id = `vote-${prefix}${comment.vote.id}`;
+	renderCommentVote(votes, comment.vote);
+	actions.append(votes);
+	info.append(actions);
+	wrapper.append(info);
+	item.append(wrapper);
+
+	// 回复列表与模糊包裹层同级，避免黑名单影响其他人的回复。
+	if (comment.children.length) {
+		const replies = element('ul');
+		replies.append(commentItems(comment.children, prefix));
+		item.append(replies);
+	}
+	return item;
+}
+
+function commentItems(comments: CommentView[], prefix: string) {
+	const items = document.createDocumentFragment();
+	for (const comment of comments) {
+		if (!validVote(comment?.vote) || !Array.isArray(comment.children) || !Array.isArray(comment.parts)
+			|| !Array.isArray(comment.devices) || !Array.isArray(comment.pictures))
+			continue;
+		items.append(commentItem(comment, prefix));
+	}
+	return items;
+}
+
+function showComments(sections: CommentSections, done: boolean) {
+	if (!commentsRoot || !Array.isArray(sections?.top) || !Array.isArray(sections.hot) || !Array.isArray(sections.comments))
+		return;
+	const content = document.createDocumentFragment();
+	function section(title: string, comments: CommentView[], prefix: string) {
+		if (!comments.length)
+			return;
+		const list = element('ul');
+		list.append(commentItems(comments, prefix));
+		if (!prefix && !done) {
+			const more = element('li');
+			more.id = 'commentmore';
+			const link = element('a', '', '加载更多评论 ...');
+			link.dataset.action = 'moreComments';
+			more.append(link);
+			list.append(more);
+		}
+		content.append(element('hr'), element('h2', '', title), list);
+	}
+	section('置顶评论', sections.top, 'top-');
+	section('热门评论', sections.hot, 'hot-');
+	section(sections.title, sections.comments, '');
+	if (!content.childElementCount)
+		content.append(element('hr'), element('h2', '', '暂无评论'));
+	commentsRoot.replaceChildren(content);
+	autoLoadComments();
+}
+
+function showCommentsError() {
+	const title = element('h2', '', '评论加载失败，');
+	const retry = element('a', '', '点击重试');
+	retry.dataset.action = 'retryComments';
+	title.append(retry);
+	commentsRoot?.replaceChildren(element('hr'), title);
 }
 
 window.addEventListener('message', event => {
 	const message = event.data;
 	if (message?.session !== session)
-		return;
-	if (message.command == 'appendComments' && typeof message.text != 'string')
 		return;
 	const more = document.getElementById('commentmore');
 	const link = more?.querySelector('a');
@@ -180,10 +317,12 @@ window.addEventListener('message', event => {
 					renderCommentVote(target, message.vote);
 			}
 			break;
+		case 'showComments':
+			showComments(message.sections, message.done);
+			break;
 		case 'appendComments':
-			if (more && link) {
-				more.insertAdjacentHTML('beforebegin', message.text);
-				formatComments();
+			if (more && link && Array.isArray(message.comments)) {
+				more.before(commentItems(message.comments, ''));
 				delete link.dataset.loading;
 				link.textContent = '加载更多评论 ...';
 				autoLoadComments();
@@ -193,6 +332,10 @@ window.addEventListener('message', event => {
 			more?.remove();
 			break;
 		case 'commentsError':
+			if (message.initial) {
+				showCommentsError();
+				break;
+			}
 			if (link) {
 				delete link.dataset.loading;
 				link.textContent = '加载失败，点击重试';
@@ -201,8 +344,6 @@ window.addEventListener('message', event => {
 	}
 });
 
-formatComments();
-autoLoadComments();
 window.addEventListener('scroll', autoLoadComments);
 if (document.getElementById('grade'))
 	send('ready');

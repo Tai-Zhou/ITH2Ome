@@ -2,8 +2,8 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { randomBytes } from 'node:crypto';
 import CryptoJS from 'crypto-js';
-import { articleHtml, commentHtml, escapeHtml, httpsUrl } from './html';
-import type { ArticleGrade, VoteState } from './view-model';
+import { articleHtml, commentParts, escapeHtml, httpsUrl } from './html';
+import type { ArticleGrade, CommentSections, CommentView, VoteState } from './view-model';
 
 interface UserInfoJSON {
 	id: number, // ID
@@ -92,13 +92,13 @@ let extensionPath: string; // 插件路径
 let extensionContext: vscode.ExtensionContext; // 插件上下文
 let panel: vscode.WebviewPanel | undefined = undefined; // 查看内容窗口
 let commentNewsId: string = ''; // 评论所属文章 newsid
-const commentIds = new Set<number>(); // 当前文章已加载的评论和回复
+const commentVotes = new Map<number, VoteState>(); // 同一评论在不同分区共享投票状态
+let commentSections: CommentSections | undefined; // 页面重新加载时恢复已显示的评论
 let commentCid: number = 0; // 评论翻页游标：当前已显示的最后一条评论 id
 let commentDone: boolean = false; // 评论是否已无更多
 let commentLoading: boolean = false; // 评论是否正在加载
 let contentSession: number = 0; // 查看内容会话令牌，切换内容时作废未返回的请求
 let articleGrade: ArticleGrade | undefined; // Webview 重新加载时恢复打分状态
-const ITHOME_EMOJI = ["爱你", "爱心", "挨揍", "暗中观察", "白鸡", "抱拳", "比心", "闭嘴", "不好惹的鸡", "不是吧", "不咋行", "不正经滑稽", "擦鼻血", "菜刀", "菜花", "超大的么么哒", "差强人意", "吃瓜", "吃惊", "呲牙笑", "大边框", "戴口罩", "大哭", "打脸", "大拇指", "弹出式摄像头", "蛋糕", "打你脸", "大眼卖萌", "对眼滑稽", "二哈", "烦", "非常惊讶", "愤怒", "佛系", "感兴趣", "给点吗", "狗头", "狗头不敢相信", "狗头斜眼", "害羞", "好的", "好的呀", "哈欠", "哈士奇", "嘿哈", "黑脸", "黑脸流汗", "红花", "坏笑", "滑稽", "滑稽鸡", "黄花", "惊讶", "囧", "拒绝", "考拉呆住", "可爱", "可爱滑稽", "酷", "苦脸", "骷髅", "苦中作乐", "蓝花", "老哥稳", "蜡烛", "流鼻血", "刘海屏", "流汗", "流汗滑稽", "路", "绿帽子", "马", "猫", "迷惑", "南", "南倒了", "念经", "你看我有在笑啊", "柠檬精", "你说啥", "牛", "哦吼", "胖次滑稽", "喷", "喷鼻血", "啤酒", "铺路", "强颜欢笑", "恰柠檬", "潜水", "庆祝", "拳头", "让我康康", "如花", "色", "胜利", "什么鬼", "手掌", "衰", "双挖孔屏", "水滴屏", "睡觉", "太阳", "摊手", "舔狗", "偷看", "吐", "托脸", "秃头", "兔子", "挖槽屏", "委屈", "委屈哭", "微笑", "握手", "我挺好的", "五瓣花", "捂脸笑哭", "相机", "小恶魔", "小黄鸡", "小鸡", "笑哭", "小拇指", "行吧行吧", "熊猫", "嘘", "药丸", "一本正经", "阴险笑", "幽灵", "右挖孔屏", "原谅他", "晕", "再见", "赞", "炸弹", "炸弹狂", "这个好这个好", "真服了", "猪", "专业团队", "左挖孔屏", "之家", "水库", "六六六", "发抖", "感谢", "期待"]; // 之家表情包
 let config: vscode.WorkspaceConfiguration; // 所有设置信息
 let userHash: string = ''; // 通行证 Cookie
 let userId: number = -1; // 用户 ID
@@ -338,90 +338,47 @@ function numberFormat(num: number): string { // 中文数字显示格式化
 	return num >= 10000 ? (num / 10000).toFixed(1).toString() + '万' : num.toString();
 }
 
-function commentUserNickNameFormat(userInfo: UserInfoJSON) {
-	const name = escapeHtml(userInfo.userNick);
-	return userInfo.m == 9 || userInfo.m == 1 ? `<span class="staff">${name}</span>` : name;
+function commentView(comment: CommentJSON, includeReplies: boolean): CommentView {
+	const id = Number(comment.id);
+	const user = comment.userInfo;
+	const device = comment.deviceTailModel;
+	const vote = commentVotes.get(id) ?? {
+		id, support: Number(comment.support ?? 0), against: Number(comment.against ?? 0), status: Number(comment.voteStatus ?? -1)
+	};
+	if (Number.isSafeInteger(id) && id > 0)
+		commentVotes.set(id, vote);
+
+	const isBlocked = commentBlockUsers.includes(String(user.id));
+	const blurContent = blurNegativeComment && vote.support < vote.against;
+	return {
+		vote,
+		userId: Number(user.id),
+		nickname: user.userNick,
+		isStaff: user.m == 9 || user.m == 1,
+		avatar: showAvatar ? httpsUrl(user.userAvatar) : undefined,
+		level: user.level,
+		city: comment.city,
+		devices: device ? [device, ...(device.extraTails ?? [])].map(tail => ({ name: tail.name, color: tail.darkColor })) : [],
+		aiHint: comment.aiHint,
+		floor: `${comment.floorStr} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}`,
+		reference: comment.referText,
+		reply: comment.replyFloorStr ? { floor: comment.replyFloorStr, name: comment.replyUserInfo?.userNick ?? '' } : undefined,
+		parts: commentParts((comment.elements ?? []).map(element => element.content).join('')),
+		pictures: (comment.pictures ?? []).map(picture => commentImageWidth > 0 ? httpsUrl(picture.src) : ''),
+		blur: isBlocked ? 'item' : blurContent ? 'content' : undefined, // 黑名单模糊整条，多反对只模糊正文
+		children: includeReplies ? (comment.children ?? []).map(reply => commentView(reply, false)) : []
+	};
 }
 
-function commentDeviceTailFormat(deviceTail: DeviceTailJSON) {
-	if (!deviceTail)
-		return '';
-	return [deviceTail, ...(deviceTail.extraTails ?? [])].map(device => {
-		const color = /^#[\da-f]{6}$/i.test(device.darkColor) ? device.darkColor : 'inherit';
-		return `｜<span data-color="${color}">${escapeHtml(device.name)}</span>`;
-	}).join('');
+function commentList(comments: CommentJSON[] | undefined): CommentView[] {
+	return (comments ?? []).map(comment => commentView(comment, true));
 }
 
-function commentReplyFormat(comment: CommentJSON) { // 生成回复
-	return `回复 ${escapeHtml(comment.replyFloorStr)} <strong>${escapeHtml(comment.replyUserInfo.userNick)}</strong>：`;
-}
-
-function commentPictureFormat(pictures: CommentPictureJSON[]) { // 生成评论图片
-	if (!pictures?.length)
-		return '';
-	let content = '<div class="pictures">';
-	for (const picture of pictures) {
-		const src = httpsUrl(picture.src);
-		if (commentImageWidth > 0 && src)
-			content += `<img class="comment" src="${escapeHtml(src)}">`;
-		else
-			content += '#图片已屏蔽#';
-	}
-	return content + '</div>';
-}
-
-
-function commentItemFormat(comment: CommentJSON, idPrefix: string): string { // 生成评论
-	const commentId = Number(comment.id);
-	if (Number.isSafeInteger(commentId) && commentId > 0)
-		commentIds.add(commentId);
-	const fallback = escapeHtml(panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'noavatar.png'))));
-	const avatar = escapeHtml(httpsUrl(comment.userInfo.userAvatar)) || fallback;
-	const content = commentHtml(comment.elements.map(element => element.content).join(''), text =>
-		text.replaceAll('\n', '<br>').replace(/\[([^[\]\n]+)\]/g, (token, name) => {
-			const i = ITHOME_EMOJI.indexOf(name);
-			if (i < 0)
-				return token;
-			const src = panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img', 'ithomEmoji', i + '.svg')));
-			return `<img class="emoji" src="${escapeHtml(src)}">`;
-		}));
-	let commentClass = ""; // 多反对评论：只模糊正文
-	let commentItemClass = ""; // 黑名单用户：整条评论模糊（包裹头像与信息块）
-	if (commentBlockUsers.includes(String(comment.userInfo.id)))
-		commentItemClass = "blur";
-	else if (blurNegativeComment && comment.support < comment.against)
-		commentClass = "blur";
-	const replyCount = idPrefix == 'hot-' ? '' : `<span class="reply-count">回复(${comment.children?.length ?? 0})</span>`;
-	return '<li class="comment-item">' + `<div class="${commentItemClass}">` + (showAvatar ? `<img class="avatar" src="${avatar}" data-fallback="${fallback}">` : '') + `<div class="comment-info"><strong title="软媒通行证数字ID：${Number(comment.userInfo.id)}" class="nickname">${commentUserNickNameFormat(comment.userInfo)}</strong> <sup>Lv.${escapeHtml(comment.userInfo.level)}｜${escapeHtml(comment.city)}${commentDeviceTailFormat(comment.deviceTailModel)}${comment.aiHint ? '｜' + escapeHtml(comment.aiHint) : ''}</sup><div class="floor">${escapeHtml(comment.floorStr)} @ ${new Date(comment.postTime).toLocaleString('zh-CN')}</div>${comment.referText ? '<blockquote>' + escapeHtml(comment.referText) + '</blockquote>' : '<br>'}<div class="${commentClass}">${comment.replyFloorStr ? commentReplyFormat(comment) : ''}${content}${commentPictureFormat(comment.pictures)}</div><div>${replyCount}<span id="vote-${idPrefix}${commentId}" data-vote="${commentId}" data-status="${Number(comment.voteStatus ?? -1)}" data-support="${Number(comment.support)}" data-against="${Number(comment.against)}"></span></div></div></div>`; // 行末三个闭合标签依次收尾投票、信息块、模糊包裹层，少一个回复列表就会落进模糊层；回复列表由 commentListFormat 追加在包裹层之后
-}
-
-function commentListFormat(commentList: CommentJSON[], idPrefix: string): string { // 生成一组评论（不含外层列表）
-	let content = '';
-	for (let comment of commentList) {
-		content += commentItemFormat(comment, idPrefix);
-		if (comment.children) {
-			content += '<ul>'
-			for (let reply of comment.children)
-				content += commentItemFormat(reply, idPrefix) + '</li>';
-			content += '</ul>'
-		}
-		content += '</li>'
-	}
-	return content;
-}
-
-function commentFormat(commentList: CommentJSON[], commentTitle: string, more: boolean = false): string { // 评论JSON生成列表
-	if (commentList.length == 0)
-		return '';
-	let idPrefix = '';
-	if (commentTitle == '置顶评论')
-		idPrefix = 'top-';
-	else if (commentTitle == '热门评论')
-		idPrefix = 'hot-';
-	let commentContent = `<h2>${commentTitle}</h2><ul>` + commentListFormat(commentList, idPrefix);
-	if (more) // 列表末尾的“加载更多评论”链接，进入视口时自动触发
-		commentContent += '<li id="commentmore"><a data-action="moreComments">加载更多评论 ...</a></li>';
-	return '<hr>' + commentContent + '</ul>';
+function sendComments(panel: vscode.WebviewPanel, session: number) {
+	if (commentSections)
+		panel.webview.postMessage({ session, command: 'showComments', sections: commentSections, done: commentDone });
+	else if (commentNewsId && !commentLoading)
+		panel.webview.postMessage({ session, command: 'commentsError', initial: true });
 }
 
 function commentSn(newsId: string): string { // 评论接口的文章 sn（newsid 经 DES 加密）
@@ -431,9 +388,6 @@ function commentSn(newsId: string): string { // 评论接口的文章 sn（newsi
 		padding: CryptoJS.pad.ZeroPadding
 	}).ciphertext.toString();
 }
-
-const COMMENTS_LOADING_HTML = '<hr><h2>评论区加载中</h2>';
-const COMMENTS_RETRY_HTML = '<hr><h2>评论加载失败，<a data-action="retryComments">点击重试</a></h2>';
 
 function loadComments(panel: vscode.WebviewPanel, id: string, session: number, initial: boolean) { // 加载评论，initial 为首次加载，否则为翻页
 	if (initial) { // 首次加载时重置翻页状态
@@ -451,28 +405,29 @@ function loadComments(panel: vscode.WebviewPanel, id: string, session: number, i
 			return;
 		commentLoading = false;
 		const content = resComment?.ok && resComment.body?.success !== false ? resComment.body?.content : undefined;
-		if (!content) { // 加载失败：首次提示重试，翻页恢复链接
-			if (initial)
-				panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, COMMENTS_RETRY_HTML);
-			else
-				panel.webview.postMessage({ session, command: 'commentsError' });
+		if (!content) {
+			panel.webview.postMessage({ session, command: 'commentsError', initial });
 			return;
 		}
-		let topComments: CommentJSON[] = content.topComments ?? [];
-		let hotComments: CommentJSON[] = content.hotComments ?? [];
-		let comments: CommentJSON[] = content.comments ?? [];
-		if (initial)
-			panel.webview.html = panel.webview.html.replace(COMMENTS_LOADING_HTML, () => topComments.length + hotComments.length + comments.length > 0
-				? commentFormat(topComments, '置顶评论') + commentFormat(hotComments, '热门评论') + commentFormat(comments, '最' + commentOrderWord + '评论', true)
-				: '<hr><h2>暂无评论</h2>');
-		else if (comments.length == 0) { // 翻页取不到新评论即到底
+		const comments: CommentJSON[] = content.comments ?? [];
+		if (comments.length > 0)
+			commentCid = comments[comments.length - 1].id;
+		if (initial) {
+			commentSections = {
+				top: commentList(content.topComments),
+				hot: commentList(content.hotComments),
+				comments: commentList(comments),
+				title: '最' + commentOrderWord + '评论'
+			};
+			sendComments(panel, session);
+		} else if (!comments.length) {
 			commentDone = true;
 			panel.webview.postMessage({ session, command: 'commentsDone' });
+		} else {
+			const page = commentList(comments);
+			commentSections?.comments.push(...page);
+			panel.webview.postMessage({ session, command: 'appendComments', comments: page });
 		}
-		else // 追加本页评论
-			panel.webview.postMessage({ session, command: 'appendComments', text: commentListFormat(comments, '') });
-		if (comments.length > 0) // 翻页游标取本页最后一条评论 id
-			commentCid = comments[comments.length - 1].id;
 	});
 }
 
@@ -480,7 +435,6 @@ function updateGrade(panel: vscode.WebviewPanel, session: number, grade: Article
 	articleGrade = grade;
 	panel.webview.postMessage({ session, command: 'refreshGrade', grade });
 }
-
 
 function voteArticle(panel: vscode.WebviewPanel, session: number, articleId: number, voteType: string, voteGrade: number, support: number, against: number) { // 文章投票
 	if (userHash == '') // 未登录
@@ -528,7 +482,10 @@ function voteComment(panel: vscode.WebviewPanel, session: number, commentId: num
 			++support;
 		else // 反对
 			++against;
-		const vote: VoteState = { id: commentId, status: typeId, support, against };
+		const vote = commentVotes.get(commentId);
+		if (!vote)
+			return;
+		Object.assign(vote, { status: typeId, support, against });
 		panel.webview.postMessage({ session, command: 'refreshVote', vote });
 	});
 }
@@ -1273,7 +1230,8 @@ export async function activate(context: vscode.ExtensionContext) {
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
 			activeArticleId = 0;
 			articleGrade = undefined;
-			commentIds.clear();
+			commentVotes.clear();
+			commentSections = undefined;
 			commentNewsId = '';
 			failedArticle = undefined;
 			if (panel) { // 若标签页已存在
@@ -1292,6 +1250,7 @@ export async function activate(context: vscode.ExtensionContext) {
 							return;
 						switch (message.command) {
 							case 'ready':
+								sendComments(panel, contentSession);
 								if (articleGrade)
 									panel.webview.postMessage({ session: contentSession, command: 'refreshGrade', grade: articleGrade });
 								break;
@@ -1309,18 +1268,16 @@ export async function activate(context: vscode.ExtensionContext) {
 									voteArticle(panel, contentSession, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'voteComment': // 评论投票
-								if (commentIds.has(message.id) && ['vote', 'cancelvote'].includes(message.type)
+								if (commentVotes.has(message.id) && ['vote', 'cancelvote'].includes(message.type)
 									&& [1, 2].includes(message.grade) && isCount(message.support) && isCount(message.against))
 									voteComment(panel, contentSession, message.id, message.type, message.grade, message.support, message.against);
 								break;
 							case 'retryComments': // 重试首屏评论
-								if (commentNewsId && !commentLoading && panel.webview.html.includes(COMMENTS_RETRY_HTML)) {
-									panel.webview.html = panel.webview.html.replace(COMMENTS_RETRY_HTML, COMMENTS_LOADING_HTML);
+								if (commentNewsId && !commentLoading && !commentSections)
 									loadComments(panel, commentNewsId, contentSession, true);
-								}
 								break;
 							case 'moreComments': // 加载更多评论
-								if (commentNewsId && commentCid)
+								if (commentSections && commentNewsId && commentCid)
 									loadComments(panel, commentNewsId, contentSession, false);
 								break;
 							case 'voteConflict':
@@ -1331,7 +1288,13 @@ export async function activate(context: vscode.ExtensionContext) {
 					undefined,
 					context.subscriptions
 				);
-				panel.onDidDispose(() => { panel = undefined; commentIds.clear(); failedArticle = undefined; ++contentSession; }, null, context.subscriptions); // 关闭面板后作废在途请求
+				panel.onDidDispose(() => {
+					panel = undefined;
+					commentVotes.clear();
+					commentSections = undefined;
+					failedArticle = undefined;
+					++contentSession; // 关闭面板后作废在途请求
+				}, null, context.subscriptions);
 			}
 			const articleId = String(id);
 			const cached = latest.articles.get(articleId) ?? hot.articles.get(articleId);
@@ -1432,7 +1395,8 @@ export async function activate(context: vscode.ExtensionContext) {
 					});
 				}
 				if (showComment) { // 显示网友评论
-					panel!.webview.html += COMMENTS_LOADING_HTML;
+					const images = panel!.webview.asWebviewUri(vscode.Uri.file(path.join(extensionPath, 'img')));
+					panel!.webview.html += `<section id="comments" data-images="${escapeHtml(images)}"><hr><h2>评论区加载中</h2></section>`;
 					loadComments(panel!, id, session, true);
 				}
 			});

@@ -1,4 +1,5 @@
 import sanitizeHtml from 'sanitize-html';
+import type { CommentPart } from './view-model';
 
 export function escapeHtml(value: unknown): string {
 	return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -19,14 +20,34 @@ function cleanLink(tagName: string, attribs: Record<string, string>) {
 	return { tagName, attribs: { ...attribs, href: httpsUrl(attribs.href) } };
 }
 
-export function commentHtml(text: string, formatText: (text: string) => string): string {
-	return sanitizeHtml(text, {
+export function commentParts(text: string): CommentPart[] {
+	const parts: CommentPart[] = [];
+	let href: string | undefined;
+	// 只提取文字、换行和链接。Webview 使用文本节点展示，不接收 HTML。
+	sanitizeHtml(text, {
 		allowedTags: ['a', 'br'],
-		allowedAttributes: { a: ['href'] },
-		allowedSchemes: ['https'],
-		transformTags: { a: cleanLink },
-		textFilter: formatText
+		onOpenTag(tag, attrs) {
+			if (tag == 'a')
+				href = httpsUrl(attrs.href) || undefined;
+			if (tag == 'br')
+				parts.push({ text: '\n' });
+		},
+		onCloseTag(tag) {
+			if (tag == 'a')
+				href = undefined;
+		},
+		textFilter(escaped) {
+			// textFilter 收到的是已转义的文本，按原文显示一层实体。
+			const value = escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+			const last = parts.at(-1);
+			if (last && last.href == href)
+				last.text += value;
+			else
+				parts.push({ text: value, href });
+			return '';
+		}
 	});
+	return parts;
 }
 
 export function articleHtml(text: string, showImages: boolean, showVideo: boolean, hideAdTips: boolean) {
