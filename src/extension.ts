@@ -691,21 +691,33 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 	notifyReady: boolean = false; // 首次刷新只记基线，不提醒
 	readOrder: number = 0; // 上次手动刷新时首屏最新的 orderdate，用于统计未读数
 	refreshTimer: NodeJS.Timeout | undefined; // 自动刷新计时器
+	private pendingRequest?: ReturnType<typeof getJSON>; // 首屏刷新会替换在途请求，翻页只允许一次
 
 	constructor() {
 		this.refresh();
 	}
 	refresh(refreshType: number = 0) { // 0 为手动刷新，1 为自动刷新，其余为加载更多的时间戳
+		const isFirstPage = refreshType < 2;
+		if (!isFirstPage && (this.pendingRequest || this.list.at(-1)?.command?.arguments?.[0] !== refreshType))
+			return; // 忽略重复点击和旧列表的翻页命令
 		if (this.refreshTimer)
 			clearTimeout(this.refreshTimer); // 清除下一次自动刷新计时器
-		if (refreshType < 2) {
-			this.list = []; // 清除项目列表
-			this.idSet.clear();
-			if (lastReadId == 0 || refreshType == 0) // 仅在初始化和手动刷新时更新最后阅读标记
-				lastReadId = latestNewsId;
-			else if (lastReadId < 0) // lastReadId < 0 表示最后阅读标记已插入，刷新时需设为正
-				lastReadId = -lastReadId;
-			getJSON('https://api.ithome.com/json/newslist/news').then(res => {
+		const request = getJSON(isFirstPage ? 'https://api.ithome.com/json/newslist/news' : 'https://m.ithome.com/api/news/newslistpageget?ot=' + refreshType);
+		this.pendingRequest = request;
+		request.catch(() => undefined).then(res => {
+			if (request !== this.pendingRequest)
+				return; // 刷新后才返回的旧请求
+			this.pendingRequest = undefined;
+			const newsList = isFirstPage ? res?.body?.newslist : res?.body?.Result;
+			if (!res?.ok || !Array.isArray(newsList) || (isFirstPage && !Array.isArray(res.body.toplist)))
+				return; // 保留原列表和翻页入口，允许重试
+			if (isFirstPage) {
+				this.list = []; // 清除项目列表
+				this.idSet.clear();
+				if (lastReadId == 0 || refreshType == 0) // 仅在初始化和手动刷新时更新最后阅读标记
+					lastReadId = latestNewsId;
+				else if (lastReadId < 0) // lastReadId < 0 表示最后阅读标记已插入，刷新时需设为正
+					lastReadId = -lastReadId;
 				let unreadCount = 0; // 上次手动刷新之后新出现的条目数
 				let newestOrder = 0; // 本次首屏最新的 orderdate
 				let topList = res.body.toplist;
@@ -718,7 +730,6 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 						if (refreshType != 0 && orderTime > this.readOrder)
 							unreadCount++;
 					}
-				let newsList = res.body.newslist;
 				let keys = new Set<string>(); // 本次首屏刷新的内容键
 				for (const [i, news] of newsList.entries()) {
 					let orderTime = new Date(news.orderdate).getTime();
@@ -744,17 +755,8 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 				if (refreshType == 0) // 手动刷新（含激活时首次加载）视为已读
 					this.readOrder = Math.max(this.readOrder, newestOrder);
 				updateUnreadBadge(unreadCount);
-				this.list.push({
-					label: '加载更多数据',
-					iconPath: new vscode.ThemeIcon('eye'),
-					command: { title: '加载更多数据', command: 'ith2ome.latestRefresh', arguments: [new Date(newsList[newsList.length - 1].orderdate).getTime()] }
-				});
-				this.update.fire();
-			});
-		} else { // 加载更多数据
-			this.list.pop();
-			getJSON('https://m.ithome.com/api/news/newslistpageget?ot=' + refreshType).then(res => {
-				let newsList = res.body.Result;
+			} else { // 加载更多数据
+				this.list.pop();
 				for (let news of newsList) {
 					if (lastReadId > 0 && new Date(news.orderdate).getTime() <= lastReadId) {
 						this.list.push(LAST_READ);
@@ -765,14 +767,15 @@ class LatestProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 最新
 						this.list.push(this.itemFormat(news, news.url.search('lapin') != -1 ? 'tag' : (news.v == '100' ? 'device-camera-video' : 'preview')));
 					}
 				}
+			}
+			if (newsList.length)
 				this.list.push({
 					label: '加载更多数据',
 					iconPath: new vscode.ThemeIcon('eye'),
-					command: { title: '加载更多数据', command: 'ith2ome.latestRefresh', arguments: [new Date(newsList[newsList.length - 1].orderdate).getTime()] }
+					command: { title: '加载更多数据', command: 'ith2ome.latestRefresh', arguments: [new Date(newsList.at(-1).orderdate).getTime()] }
 				});
-				this.update.fire();
-			});
-		}
+			this.update.fire();
+		});
 		if (autoRefresh > 0)
 			this.refreshTimer = setTimeout(() => { // 自动刷新前重读设置
 				refreshConfig().then(() => this.refresh(1), () => this.refresh(1));
