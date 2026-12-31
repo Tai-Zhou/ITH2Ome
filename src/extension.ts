@@ -1401,6 +1401,8 @@ export async function activate(context: vscode.ExtensionContext) {
 					+ 'img.emoji{width:1.3em;vertical-align:text-bottom;transform:none}.avatar+.comment-info{margin-left:5em}.scroll-container{position:sticky;top:0}'
 					+ '.video-stats{border-spacing:1.5em 0.5em}.video-owner{text-align:center;border-spacing:2em 0;padding-bottom:1em}.video-owner p{white-space:pre-wrap;text-align:left}'
 					+ (isGrayscale ? 'html{filter:grayscale(100%)}' : '') // 是否灰度
+					+ 'p.article-center{text-align:center}p.article-center img{max-width:100%}'
+					+ '.product-card{margin-block:1em;padding-inline-start:40px}'
 					+ (imageWidth > 0 ? `img{width:${imageWidth}px;transition:0.5s}` + (imageScaleMethod < 2 && imageScale != 1.0 ? `img:${imageScaleMethodWord}{transform:scale(${imageScale})}` : '') : '') // 正文图片宽度、缩放
 					+ '.bili,.miaopai,.ithome_super_player{display:block;text-align:center;border:solid #FB7299}.bili table{margin:auto}.miaopai{border-color:#FCEA4F}.ithome_super_player{border-color:#D13A34}.ithome_super_player::before{display:block;content:"微博视频"}'
 					+ `video{max-width:100%;width:${videoWidth}px}`

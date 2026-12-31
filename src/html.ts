@@ -62,15 +62,31 @@ export function articleHtml(text: string, showImages: boolean, showVideo: boolea
 			audio: ['src', 'controls'], source: ['src', 'type'], span: ['data-video'],
 			td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan']
 		},
-		allowedClasses: { a: ['ithome_super_player'], p: ['ad-tips'] },
+		allowedClasses: {
+			a: ['ithome_super_player'], p: ['ad-tips', 'article-center'],
+			div: ['tougao-user', 'product-card']
+		},
 		allowedSchemes: ['https'],
 		allowProtocolRelative: false,
 		nonTextTags: ['script', 'style', 'textarea', 'option', 'noscript', 'object', 'template', 'svg', 'math'],
 		transformTags: {
 			a: cleanLink, img: media, video: media, audio: media, source: media, iframe: embed,
+			dir: () => ({ tagName: 'div', attribs: { class: 'product-card' } }),
+			p(tagName, attribs) {
+				// 图片和图注的居中标记转为本地样式，不保留原文的内联 CSS。
+				if (attribs.align == 'center' || /(?:^|;)\s*text-align\s*:\s*center\s*(?:;|$)/i.test(attribs.style ?? ''))
+					attribs.class = ((attribs.class ?? '') + ' article-center').trim();
+				return { tagName, attribs };
+			},
 			span: () => ({ tagName: 'span', attribs: {} }) // 禁止原文提供视频占位符
 		},
-		exclusiveFilter: frame => hideAdTips && frame.tag == 'p' && frame.attribs.class == 'ad-tips'
+		exclusiveFilter(frame) {
+			const classes = frame.attribs.class?.split(/\s+/);
+			if (frame.tag == 'div' && classes?.includes('tougao-user'))
+				return true;
+			// AI 风险提示也使用 ad-tips，只隐藏广告声明。
+			return hideAdTips && frame.tag == 'p' && classes?.includes('ad-tips') && frame.text.trimStart().startsWith('广告声明');
+		}
 	});
 	return {
 		html: html.replace(/<span data-video="(\d+)"><\/span>/g, (_, index) => embeds[Number(index)] ?? ''),
