@@ -28,10 +28,3 @@ jobs:
         run: pnpm exec oxlint src/
       - name: Package VSIX
         run: pnpm run package
-      # 凭据验证需要 secrets，PR（尤其 fork）拿不到，故只在 push / 手动触发时跑。
-      # verify-pat 走的 Marketplace 接口偶发超时，故不阻断后续步骤。
-      - name: Verify VS Code Marketplace credentials
-        if: github.event_name != 'pull_request'
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm run verify

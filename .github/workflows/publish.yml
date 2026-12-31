@@ -26,8 +26,6 @@ jobs:
       - name: Package VSIX
         run: pnpm run package
       - name: Publish to VS Code Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm exec vsce publish --packagePath ith2ome-*.vsix --no-dependencies
+        run: pnpm exec vsce publish --oidc --packagePath ith2ome-*.vsix --no-dependencies
       - name: Publish to Open VSX
         run: pnpm exec ovsx publish --trusted-publishing ith2ome-*.vsix

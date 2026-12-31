@@ -50,10 +50,9 @@ pnpm exec oxlint src/
 发布到 VS Code 插件市场与 Open VSX 通过 GitHub Actions 自动完成，参见 `.github/workflows/`。
 
 - `publish.yml`：在 `release` 创建或 `workflow_dispatch` 时，先 `vsce package` 打一次包，再把**同一个 `.vsix`** 分别发到 VS Code Marketplace 与 Open VSX。
-- `verify.yml`：push/PR 时先 `tsc --noEmit` 类型检查与 `oxlint` 检查，再打包；push 时用 `pnpm run verify`（即 `vsce verify-pat`）验证 Marketplace 发布权限。
+- `verify.yml` 在 push、PR 或手动触发时依次执行 `tsc --noEmit` 类型检查、`oxlint` 检查和 VSIX 打包。
 - 两个 workflow 都用 `pnpm/setup@v3` 一步装好 pnpm 与 Node（`version: ^12.0.0` + `runtime: node@26`），不再用 `actions/setup-node`；`require-lockfile: true` 让它在安装前就要求 `pnpm-lock.yaml` 存在并以 `--frozen-lockfile` 安装，因此不需要单独的 `pnpm install` 步骤。仓库里没有 `.nvmrc`／`.node-version`／`.tool-versions`，Node 版本必须靠 `runtime` 显式指定。
-- 认证只需一个 GitHub Actions secret：`VSCE_PAT`（Marketplace，Azure DevOps PAT，2026-12-01 前有效）。
-- Open VSX 走 trusted publishing（`ovsx publish --trusted-publishing`，CI 里 `id-token: write`），不再需要 `OVSX_PAT` 与 `ovsx verify-pat`，也不需要额外的 secret。
+- 两个市场均使用 GitHub Actions OIDC 进行 Trusted Publishing，发布任务必须保留 `id-token: write`。VS Code Marketplace 使用 `vsce publish --oidc`，Open VSX 使用 `ovsx publish --trusted-publishing`，均无需保存发布密钥。
 
 ## 代码规范
 
