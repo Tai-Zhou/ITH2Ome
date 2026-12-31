@@ -1321,9 +1321,7 @@ export async function activate(context: vscode.ExtensionContext) {
 					return;
 				if (typeof article?.title != 'string' || !article.title || typeof article.content != 'string' || !article.content.trim()) {
 					failedArticle = { title, id: articleId };
-					panel!.webview.html = `<p role="alert">文章加载失败。</p>
-						<button type="button" style="cursor:pointer;color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:none;padding:5px 12px"
-							onclick="this.disabled=true;acquireVsCodeApi().postMessage({command:'retryContent',session:${session}})">点击重试</button>`;
+					panel!.webview.html = `<hr><h2 role="alert">文章加载失败，<a style="text-decoration:underline;cursor:pointer" onclick="this.onclick=null;acquireVsCodeApi().postMessage({command:'retryContent',session:${session}})">点击重试</a></h2>`;
 					return;
 				}
 				panel!.title = titleFormat(article.title);
