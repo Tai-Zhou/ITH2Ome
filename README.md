@@ -25,8 +25,8 @@ A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese
 ### 视图
 
 本插件包含“通行证”、“搜索”、“最新”、“热榜”、“热评”与“日历”六个视图：
-* 通行证：通过 `cookie` 登录，可显示登录天数、经验等级、签到等信息。自动刷新时间间隔为 `3600` 秒，即一小时。
-* 搜索：文章标题搜索。
+* 通行证：登录后显示昵称，支持手动刷新。
+* 搜索：登录后可搜索文章标题。
 * 最新：最新发布文章，可自定义屏蔽词、关键词和自动刷新时间。列表中的专题可展开查看专题内的子文章。
 * 热榜：点击工具栏按钮切换阅读榜、热议榜和打分榜。启动时默认显示阅读榜，可通过 `ith2ome.defaultHotType` 设置。每个榜单按日、周、月分组，每组显示 12 篇文章，默认展开日榜，可同时展开多个分组。每天自动刷新。
 * 热评：按点赞数排列，一次显示全部热评。悬浮可预览评论图片、作者、支持和反对数等信息，点击可打开对应文章。每天自动刷新。
@@ -49,17 +49,13 @@ A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese
 
 ## 账户与隐私
 
-您可通过以下步骤获取您的账户 `cookie`：
+目前仅支持旧版软媒通行证的 `userHash`。已登录的用户可以继续使用，无需重新登录。旧版通行证页面已跳转至 IT之家，暂未找到获取新 `userHash` 的方法。
 
-1. 在浏览器中打开 [https://my.ruanmei.com/](https://my.ruanmei.com/)；
-2. 登录您的账户；
-3. 在通行证页面打开开发者工具，并选择控制台（Console）；
-4. 输入 `document.cookie`；
-5. 复制 `user=hash=` 之后的部分，例如 `user=hash=20110515TOPOSINF`，则复制 `20110515TOPOSINF`；
-6. 粘贴至插件输入框中；
-7. `cookie` 会保存到 [`ExtensionContext.secrets`](https://code.visualstudio.com/api/references/vscode-api#ExtensionContext.secrets) 中，[不进行同步](https://code.visualstudio.com/api/extension-capabilities/common-capabilities#data-storage)。
+如果您保留了旧版 `userHash`，请点击“使用 userHash 登录通行证”，仅输入原 Cookie 中 `user=hash=` 后的值。请勿粘贴完整 Cookie 或 Bearer Token。
 
-除上述 `cookie` 外，本插件**不保存**任何用户信息，**不记录、上传、保存**任何用户使用数据。分享时，本插件会将文本内容写入系统剪贴板，**不包含**读取剪贴板功能。[VS Code](https://marketplace.visualstudio.com/items?itemName=astro-tai.ith2ome) 和 [Open VSX](https://open-vsx.org/extension/astro-tai/ith2ome) 插件市场发布版本的上传均由 [GitHub Action](.github/workflows/publish.yml) 完成，与本页面公开代码内容一致。
+`userHash` 会保存到 [`ExtensionContext.secrets`](https://code.visualstudio.com/api/references/vscode-api#ExtensionContext.secrets) 中，[不进行同步](https://code.visualstudio.com/api/extension-capabilities/common-capabilities#data-storage)。
+
+除上述 `userHash` 外，本插件**不保存**任何用户信息，**不记录、上传、保存**任何用户使用数据。分享时，本插件会将文本内容写入系统剪贴板，**不包含**读取剪贴板功能。[VS Code](https://marketplace.visualstudio.com/items?itemName=astro-tai.ith2ome) 和 [Open VSX](https://open-vsx.org/extension/astro-tai/ith2ome) 插件市场发布版本的上传均由 [GitHub Action](.github/workflows/publish.yml) 完成，与本页面公开代码内容一致。
 
 ## 常见问题
 ### 给文章打分后人数没有增加/分数不对
@@ -69,8 +65,6 @@ A third-party extension for browsing [ITHome](https://www.ithome.com), a Chinese
 ### 已支持/反对的评论，刷新之后仍显示未操作
 
 目前使用的接口只有传递用户 Bearer Token 时，才能在页面刷新时获取用户评论投票状态。您可通过再次点击，刷新投票状态。
-
-本插件目前没有使用 Bearer Token 的计划。
 
 ## 更新日志
 

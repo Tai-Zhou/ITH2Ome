@@ -97,7 +97,6 @@ const ITHOME_EMOJI = ["爱你", "爱心", "挨揍", "暗中观察", "白鸡", "�
 let config: vscode.WorkspaceConfiguration; // 所有设置信息
 let userHash: string = ''; // 通行证 Cookie
 let userId: number = -1; // 用户 ID
-let signReminder: boolean; // 签到提醒
 let previewImageWidth: number; // 预览图片宽度
 let titleLength: number; // 标题显示长度
 let imageWidth: number; // 正文图片显示宽度
@@ -148,7 +147,6 @@ async function getText(url: string): Promise<{ ok: boolean, text: string }> { //
 async function refreshConfig() { // 刷新设置，仅在手动刷新时运行
 	config = vscode.workspace.getConfiguration('ith2ome');
 	userHash = await extensionContext.secrets.get('account') ?? '';
-	signReminder = <boolean>config.get('signReminder');
 	previewImageWidth = <number>config.get('previewImageWidth');
 	titleLength = Math.max(<number>config.get('titleLength'), 0);
 	imageWidth = <number>config.get('imageWidth');
@@ -485,7 +483,7 @@ function gradeFormat(articleId: number, voteGrade: number, grade: number, suppor
 }
 
 function voteArticle(panel: vscode.WebviewPanel, articleId: number, voteType: string, voteGrade: number, support: number, against: number) { // 文章投票
-	if (userId == -1) // 未登录
+	if (userHash == '') // 未登录
 		return vscode.window.showErrorMessage("请先登录之家账号！");
 	// 因为要改 origin，所以不能在 webview 里请求，要转发至 vscode，再用 fetch 请求后转发回 webview
 	getJSON(`https://dyn.ithome.com/api/newsgrade/${voteType}?user=${userHash}&newsid=${articleId}&grade=${voteGrade}`, { Origin: "https://www.ithome.com" }).then(resGrade => {
@@ -505,7 +503,7 @@ function voteArticle(panel: vscode.WebviewPanel, articleId: number, voteType: st
 
 
 function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: string, typeId: number, reply: number, support: number, against: number) { // 评论投票
-	if (userId == -1) // 未登录
+	if (userHash == '') // 未登录
 		return vscode.window.showErrorMessage("请先登录之家账号！");
 	// 因为要改 origin，所以不能在 webview 里请求，要转发至 vscode，再用 fetch 请求后转发回 webview
 	getJSON(`https://cmt.ithome.com/api/comment/${voteType}?commentId=${commentId}&typeId=${typeId}&userhash=${userHash}`, { Origin: "https://www.ithome.com" }).then(resVote => {
@@ -534,65 +532,52 @@ function voteComment(panel: vscode.WebviewPanel, commentId: number, voteType: st
 class AccountProvider implements vscode.TreeDataProvider<Ith2omeItem> { // 通行证
 	update = new vscode.EventEmitter<void>(); // 用于触发刷新
 	readonly onDidChangeTreeData = this.update.event;
-	list: Ith2omeItem[] = []; // 项目列表
-	refreshTimer: NodeJS.Timeout | undefined; // 自动刷新计时器
+	private item?: Ith2omeItem;
+	private pendingRequest?: ReturnType<typeof getJSON>;
 
 	constructor() {
 		this.refresh();
 	}
-	refresh() {
-		if (this.refreshTimer)
-			clearTimeout(this.refreshTimer); // 清除下一次自动刷新计时器
-		if (userHash == '') { // Cookie 为空
-			this.list = [{
-				label: '使用 Cookie 登录通行证',
+	async refresh() {
+		if (userHash == '') {
+			this.pendingRequest = undefined;
+			userId = -1;
+			this.item = {
+				label: '使用 userHash 登录通行证',
 				iconPath: new vscode.ThemeIcon('log-in'),
 				description: '方法见 README',
 				command: { title: '登录', command: 'ith2ome.login' }
-			}];
-			this.update.fire();
-		}
-		else {
-			getJSON(`https://my.ruanmei.com/api/User/Get?userHash=${userHash}&extra`).then(async res => {
-				if (!res.body.ok) { // 失败
-					userHash = '';
-					await extensionContext.secrets.delete('account');
-					vscode.window.showErrorMessage('登录失败，请检查 Cookie！');
-					this.refresh();
-					return;
-				}
-				let userInfo = res.body.userinfo;
-				userId = userInfo.userid;
-				this.list = [{
-					label: `${userInfo.nickname}，您好！您已连续登录 ${userInfo.conldays} 天`,
+			};
+		} else {
+			const request = getJSON(`https://my.ruanmei.com/api/User/Get?userHash=${userHash}&extra`);
+			this.pendingRequest = request;
+			const res = await request.catch(() => undefined);
+			if (request !== this.pendingRequest)
+				return; // 已退出或重新刷新
+			this.pendingRequest = undefined;
+			const userInfo = res?.ok && res.body?.ok ? res.body.userinfo : undefined;
+			const id = Number(userInfo?.userid);
+			if (userInfo?.nickname && Number.isSafeInteger(id) && id > 0) {
+				userId = id;
+				this.item = {
+					label: userInfo.nickname,
 					iconPath: new vscode.ThemeIcon('account'),
 					contextValue: 'ith2ome.account'
-				}, {
-					label: `目前等级 ${userInfo.rank}，经验值 ${userInfo.exp}，需 ${userInfo.remainexp} 经验升级`,
-					iconPath: new vscode.ThemeIcon('star-empty')
-				}];
-				this.update.fire();
-				getJSON('https://my.ruanmei.com/api/usersign/getsigninfo?userHash=' + userHash).then(res2 => {
-					if (signReminder && !res2.body.issign)
-						vscode.window.showInformationMessage(`今日尚未签到，可获得 ${res2.body.coin} 金币～`);
-					this.list.push({
-						label: (res2.body.issign ? `今日已签到，` : '今日未签到，可') + `获得 ${res2.body.coin} 金币，累计金币数：${res2.body.totalcoin}`,
-						iconPath: new vscode.ThemeIcon(res2.body.issign ? 'pass' : 'error')
-					});
-					this.list.push({
-						label: `连续签到：${res2.body.cdays} 天，累计签到：${res2.body.mdays} 天`,
-						iconPath: new vscode.ThemeIcon('calendar')
-					});
-					this.update.fire();
-				});
-			});
-			this.refreshTimer = setTimeout(() => { this.refresh(); }, 3600000); // 设置自动刷新时间
+				};
+			} else {
+				userId = -1;
+				this.item = {
+					label: '资料加载失败，点击重试',
+					iconPath: new vscode.ThemeIcon('warning'),
+					contextValue: 'ith2ome.account',
+					command: { title: '刷新', command: 'ith2ome.accountRefresh' }
+				};
+			}
 		}
+		this.update.fire();
 	}
 	getChildren(element?: Ith2omeItem): vscode.TreeItem[] { // 获取项目列表
-		if (element)
-			return [];
-		return this.list;
+		return !element && this.item ? [this.item] : [];
 	}
 	getTreeItem(element: Ith2omeItem): vscode.TreeItem { // 获取项目
 		return element;
@@ -1243,26 +1228,26 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(
 		vscode.commands.registerCommand('ith2ome.login', () => { // 登录通行证
 			vscode.window.showInputBox({
-				prompt: '获取 Cookie 的方法可查看插件说明',
-				placeHolder: '请在此处输入您的 Cookie',
+				prompt: '仅支持旧版通行证 userHash，请勿输入完整 Cookie 或 Bearer Token',
+				placeHolder: '请输入 userHash',
 				password: true,
 				ignoreFocusOut: true,
-			}).then(async (hash = '') => {
-				userHash = hash;
+			}).then(async hash => {
+				if (!hash)
+					return;
 				await extensionContext.secrets.store('account', hash);
+				userId = -1;
+				userHash = hash;
 				account.refresh();
 			});
 		}),
 		vscode.commands.registerCommand('ith2ome.logout', async () => { // 退出通行证
-			userHash = '';
 			await extensionContext.secrets.delete('account');
+			userHash = '';
 			vscode.window.showInformationMessage('退出成功！');
 			account.refresh();
 		}),
-		vscode.commands.registerCommand('ith2ome.accountRefresh', () => { // 刷新“通行证”
-			refreshConfig();
-			account.refresh();
-		}),
+		vscode.commands.registerCommand('ith2ome.accountRefresh', () => account.refresh()), // 刷新“通行证”
 		vscode.commands.registerCommand('ith2ome.showContent', (title: string, id: string) => { // 显示新闻内容
 			let session = ++contentSession; // 本次查看内容的会话令牌，丢弃切换内容后才返回的请求
 			failedArticle = undefined;
